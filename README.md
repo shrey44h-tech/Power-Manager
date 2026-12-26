@@ -14,8 +14,18 @@ rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 
 Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, and drag the output slider to change its generation level.
-The status bar tracks total generated power and available capacity; generators
-show as generating, standby, or offline based on their current state and output.
+The status bar tracks total generated power and net generation-demand balance.
+Generators show as generating, standby, or offline based on their current state
+and output.
 Consumer zones are shown as building sprites with individual MW requirements.
 Total electricity demand is summed from those requirements and remains visible
 in the HUD while generator controls are open.
+
+The primary objective is to match total generation to total demand (0 MW net
+balance). The HUD reports **Balanced** at zero, **Overloaded** when generation
+exceeds demand, and **Underpowered** when generation falls short.
+
+Generator feeds connect to the city hub, then branch to each consumer. Click a
+generator-to-consumer grid route to block or restore it; blocked routes are
+dashed red and cannot carry power. Delivery totals and per-consumer
+served/unserved demand update from the remaining unblocked paths.
