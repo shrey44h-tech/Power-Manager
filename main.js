@@ -7,6 +7,7 @@ const IMBALANCE_FAILURE_SECONDS = 60;
 const HAZARD_WARNING_SECONDS = 2;
 const HAZARD_WARNING_STEP_SECONDS = 0.1;
 const HAZARD_TRANSFER_EFFICIENCY = 0.92;
+const COLLISION_VALIDATION_STEP_SECONDS = 0.05;
 const GENERATOR_PULSE_SECONDS = 0.65;
 const OUTPUT_STEP_MW = 1;
 const COLORS = {
@@ -267,17 +268,165 @@ function boundsOverlap(first, second) {
     && first.y + first.height > second.y;
 }
 
-function validateObstaclePlacements() {
-  for (const obstacle of obstacles) {
-    for (const object of interactiveObjects) {
-      if (boundsOverlap(obstacle.collisionBounds, object.collisionBounds)) {
-        throw new Error(`Obstacle "${obstacle.id}" overlaps "${object.id || object.name}".`);
+function getHazardMovementBounds(hazard) {
+  if (hazard.movementPattern === "sweep") {
+    return {
+      x: Math.min(hazard.start.x, hazard.end.x),
+      y: Math.min(hazard.start.y, hazard.end.y),
+      width: Math.abs(hazard.end.x - hazard.start.x) + hazard.width,
+      height: Math.abs(hazard.end.y - hazard.start.y) + hazard.height
+    };
+  }
+  return {
+    x: hazard.center.x - hazard.radiusX,
+    y: hazard.center.y - hazard.radiusY,
+    width: hazard.radiusX * 2 + hazard.width,
+    height: hazard.radiusY * 2 + hazard.height
+  };
+}
+
+function hazardPeriodSeconds(hazard) {
+  return hazard.movementPattern === "sweep"
+    ? 2 * hazard.pathLength / hazard.speed
+    : Math.PI * 2 / hazard.angularSpeed;
+}
+
+function hazardIntersectsConnectionDuringCycle(hazard, connection) {
+  const periodSeconds = hazardPeriodSeconds(hazard);
+  const stepCount = Math.ceil(periodSeconds / COLLISION_VALIDATION_STEP_SECONDS);
+  for (let step = 0; step <= stepCount; step += 1) {
+    const elapsedSeconds = Math.min(
+      step * COLLISION_VALIDATION_STEP_SECONDS,
+      periodSeconds
+    );
+    const position = getHazardPositionAfter(hazard, elapsedSeconds);
+    if (connectionIntersectsBounds(
+      connection,
+      getHazardCollisionBounds(hazard, position)
+    )) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateSceneGeometry() {
+  const sceneObjects = [...interactiveObjects, ...obstacles];
+  for (const object of sceneObjects) {
+    if (object.x < 0 || object.y < 0
+      || object.x + object.width > GAME_WIDTH
+      || object.y + object.height > GAME_HEIGHT) {
+      throw new Error(`Object "${object.id || object.name}" extends beyond the game screen.`);
+    }
+  }
+
+  for (let firstIndex = 0; firstIndex < sceneObjects.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1;
+      secondIndex < sceneObjects.length;
+      secondIndex += 1) {
+      const first = sceneObjects[firstIndex];
+      const second = sceneObjects[secondIndex];
+      if (boundsOverlap(first.collisionBounds, second.collisionBounds)) {
+        throw new Error(
+          `Object "${first.id || first.name}" overlaps "${second.id || second.name}".`
+        );
+      }
+    }
+  }
+
+  const hazardMovementBounds = [];
+  for (const hazard of hazards) {
+    const movementBounds = getHazardMovementBounds(hazard);
+    if (movementBounds.x < 0 || movementBounds.y < 0
+      || movementBounds.x + movementBounds.width > GAME_WIDTH
+      || movementBounds.y + movementBounds.height > GAME_HEIGHT) {
+      throw new Error(`Hazard "${hazard.id}" moves beyond the game screen.`);
+    }
+
+    for (const object of sceneObjects) {
+      if (boundsOverlap(movementBounds, object.collisionBounds)) {
+        throw new Error(
+          `Hazard "${hazard.id}" can overlap "${object.id || object.name}".`
+        );
+      }
+    }
+    hazardMovementBounds.push({ hazard, bounds: movementBounds });
+  }
+
+  for (let firstIndex = 0; firstIndex < hazardMovementBounds.length; firstIndex += 1) {
+    for (let secondIndex = firstIndex + 1;
+      secondIndex < hazardMovementBounds.length;
+      secondIndex += 1) {
+      const first = hazardMovementBounds[firstIndex];
+      const second = hazardMovementBounds[secondIndex];
+      if (boundsOverlap(first.bounds, second.bounds)) {
+        throw new Error(`Hazards "${first.hazard.id}" and "${second.hazard.id}" may overlap.`);
+      }
+    }
+  }
+
+  const nodeIds = new Set([
+    ...generators.map(generator => generator.id),
+    distributionHub.id,
+    JUNCTION_ID,
+    ...consumers.map(consumer => consumer.id)
+  ]);
+  const connectionIds = new Set();
+  for (const connection of connections) {
+    if (connectionIds.has(connection.id)) {
+      throw new Error(`Duplicate connection id "${connection.id}".`);
+    }
+    connectionIds.add(connection.id);
+
+    if (!nodeIds.has(connection.from) || !nodeIds.has(connection.to)
+      || !Array.isArray(connection.points) || connection.points.length < 2) {
+      throw new Error(`Connection "${connection.id}" has invalid endpoints.`);
+    }
+    for (const point of connection.points) {
+      if (!Array.isArray(point) || point.length < 2
+        || !Number.isFinite(point[0]) || !Number.isFinite(point[1])
+        || point[0] < 0 || point[0] > GAME_WIDTH
+        || point[1] < 0 || point[1] > GAME_HEIGHT) {
+        throw new Error(`Connection "${connection.id}" has an invalid point.`);
+      }
+    }
+
+    for (const object of sceneObjects) {
+      if (object.id !== connection.from && object.id !== connection.to
+        && connectionIntersectsBounds(connection, object.collisionBounds)) {
+        throw new Error(
+          `Connection "${connection.id}" intersects "${object.id || object.name}".`
+        );
+      }
+    }
+  }
+
+  for (const hazard of hazards) {
+    if (!Array.isArray(hazard.warningConnectionIds)
+      || hazard.warningConnectionIds.length === 0) {
+      throw new Error(`Hazard "${hazard.id}" has no warning connections.`);
+    }
+    const warningConnectionIds = new Set(hazard.warningConnectionIds);
+    for (const connectionId of warningConnectionIds) {
+      const connection = connections.find(candidate => candidate.id === connectionId);
+      if (!connection || !connection.warningLabel) {
+        throw new Error(
+          `Hazard "${hazard.id}" references an invalid warning connection "${connectionId}".`
+        );
+      }
+    }
+    for (const connection of connections) {
+      const intersectsDuringCycle = hazardIntersectsConnectionDuringCycle(hazard, connection);
+      if (intersectsDuringCycle !== warningConnectionIds.has(connection.id)) {
+        throw new Error(
+          `Hazard "${hazard.id}" has invalid connection coverage for "${connection.id}".`
+        );
       }
     }
   }
 }
 
-validateObstaclePlacements();
+validateSceneGeometry();
 
 const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
 const OUTPUT_DECREMENT_BOUNDS = { x: 694, y: 258, width: 24, height: 20 };
@@ -523,6 +672,18 @@ function isConnectionAffectedByHazard(connection) {
     && connectionIntersectsBounds(connection, hazard.collisionBounds));
 }
 
+function getConnectionCollisionStates() {
+  const states = new Map();
+  for (const connection of connections) {
+    const blocked = isConnectionBlocked(connection);
+    states.set(connection.id, {
+      blocked,
+      interfered: !blocked && isConnectionAffectedByHazard(connection)
+    });
+  }
+  return states;
+}
+
 function getHazardPositionAfter(hazard, elapsedSeconds) {
   if (hazard.movementPattern === "sweep") {
     let pathDistance = hazard.pathDistance;
@@ -585,7 +746,7 @@ function getHazardImpactTime(hazard, connection) {
   return null;
 }
 
-function getHazardWarnings() {
+function getHazardWarnings(connectionStates) {
   const warnings = new Map();
   for (const hazard of hazards) {
     if (!hazard.active) {
@@ -597,7 +758,8 @@ function getHazardWarnings() {
       if (!connection) {
         throw new Error(`Hazard "${hazard.id}" references an unknown connection.`);
       }
-      if (isConnectionBlocked(connection) || isConnectionAffectedByHazard(connection)) {
+      const connectionState = connectionStates.get(connection.id);
+      if (connectionState.blocked || connectionState.interfered) {
         continue;
       }
 
@@ -654,7 +816,7 @@ function updateHazards(deltaSeconds) {
   }
 }
 
-function findUnblockedPath(from, to) {
+function findUnblockedPath(from, to, connectionStates) {
   const pending = [{ node: from, path: [] }];
   const visited = new Set([from]);
 
@@ -665,7 +827,7 @@ function findUnblockedPath(from, to) {
     }
 
     for (const connection of connections) {
-      if (isConnectionBlocked(connection)
+      if (connectionStates.get(connection.id).blocked
         || connection.from !== current.node
         || visited.has(connection.to)) {
         continue;
@@ -683,6 +845,7 @@ function findUnblockedPath(from, to) {
 }
 
 function calculateDistribution() {
+  const connectionStates = getConnectionCollisionStates();
   const sources = generators.map(generator => ({
     generator,
     remainingMW: getGeneratorOutput(generator)
@@ -698,7 +861,7 @@ function calculateDistribution() {
   for (const consumer of consumers) {
     const routes = sources.map(source => ({
       source,
-      path: findUnblockedPath(source.generator.id, consumer.id)
+      path: findUnblockedPath(source.generator.id, consumer.id, connectionStates)
     }));
     const hasRoute = routes.some(route => route.path !== null);
     let unservedMW = consumer.demandMW;
@@ -710,7 +873,7 @@ function calculateDistribution() {
         }
 
         const transferEfficiency = route.path.reduce((efficiency, connection) =>
-          efficiency * (isConnectionAffectedByHazard(connection)
+          efficiency * (connectionStates.get(connection.id).interfered
             ? HAZARD_TRANSFER_EFFICIENCY
             : 1), 1);
         const generatedMW = Math.min(
@@ -742,6 +905,7 @@ function calculateDistribution() {
   return {
     deliveryByConsumer,
     flowByConnection,
+    connectionStates,
     totalDeliveredMW: Math.round(totalDeliveredMW * 10) / 10
   };
 }
@@ -1257,13 +1421,13 @@ function drawGridMap(distribution, hazardWarnings) {
   for (const connection of connections) {
     const hasFlow = distribution.flowByConnection[connection.id] > 0;
     const lineColor = hasFlow ? connection.color : COLORS.muted;
-    const interfered = isConnectionAffectedByHazard(connection);
+    const connectionState = distribution.connectionStates.get(connection.id);
     drawPowerLine(
       connection.points,
       lineColor,
-      isConnectionBlocked(connection),
+      connectionState.blocked,
       distribution.flowByConnection[connection.id],
-      interfered,
+      connectionState.interfered,
       hazardWarnings.has(connection.id)
     );
   }
@@ -1508,11 +1672,19 @@ function getConnectionAtPoint(point) {
 
   for (const connection of connections) {
     for (let index = 1; index < connection.points.length; index += 1) {
+      const start = connection.points[index - 1];
+      const end = connection.points[index];
+      if (point.x < Math.min(start[0], end[0]) - 7
+        || point.x > Math.max(start[0], end[0]) + 7
+        || point.y < Math.min(start[1], end[1]) - 7
+        || point.y > Math.max(start[1], end[1]) + 7) {
+        continue;
+      }
       if (distanceToSegment(
         point.x,
         point.y,
-        connection.points[index - 1],
-        connection.points[index]
+        start,
+        end
       ) <= 7) {
         return connection;
       }
@@ -1726,8 +1898,10 @@ function drawLevelOutcome() {
 function render() {
   const distribution = calculateDistribution();
   const progress = getLevelProgress(distribution);
-  const hazardWarnings = getHazardWarnings();
-  const interferedConnections = connections.filter(isConnectionAffectedByHazard);
+  const hazardWarnings = getHazardWarnings(distribution.connectionStates);
+  const interferedConnections = connections.filter(connection =>
+    distribution.connectionStates.get(connection.id).interfered
+  );
   drawBackground();
   drawHeader(progress, hazardWarnings, interferedConnections);
   drawGridMap(distribution, hazardWarnings);

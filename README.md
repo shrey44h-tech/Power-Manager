@@ -39,9 +39,11 @@ carry power. Live routes with power show moving flow highlights. Delivery
 totals and per-consumer served/unserved demand update from the remaining
 unblocked paths.
 
-Fixed obstacle sprites use collision bounds that are checked against every
-interactive grid object and power-line segment. A route intersecting an obstacle
-is treated as blocked and cannot deliver electricity.
+Startup geometry checks reject off-screen or overlapping sprites, moving hazard
+paths that cross sprites, malformed connections, and routes through
+non-endpoint sprites or obstacles. Hazard crossings are checked against their
+declared routes. During play, blocked and interfered connection states are
+calculated once per distribution update and reused by pathfinding and rendering.
 Two predictable electrical interference hazards are active: a vertical sweep
 across the main trunk at 30 px/s and an orbiting pulse across the south feeder
 at 1.1 rad/s. Amber dashed routes and a header countdown warn two seconds before
