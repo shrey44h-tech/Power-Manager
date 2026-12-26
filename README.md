@@ -2,9 +2,10 @@
 
 ## Run
 
-Open `index.html` in a modern browser to launch the single-screen canvas game.
-The game uses a 960 × 540 logical canvas that scales to fit the browser window
-and adjusts its rendering resolution for high-density displays.
+Open `index.html` in a modern browser to launch the single-screen power control
+room. Its grid map, generators, distribution lines, and consumer zones are laid
+out on a 960 × 540 logical canvas that scales to fit the browser window and
+adjusts its rendering resolution for high-density displays.
 
 The animation loop in `main.js` uses `requestAnimationFrame` and passes a
 delta-time value to `update()` for game state logic.
