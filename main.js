@@ -10,6 +10,7 @@ const PRECISION_BONUS_POINTS = 25;
 const PRECISION_BONUS_GENERATION_MW = 54;
 const PEAK_START_DELAY_SECONDS = 30;
 const PEAK_BALANCE_DURATION_SECONDS = 20;
+const SUCCESS_EFFECT_SECONDS = 1.2;
 const HAZARD_WARNING_SECONDS = 2;
 const HAZARD_WARNING_STEP_SECONDS = 0.1;
 const HAZARD_TRANSFER_EFFICIENCY = 0.92;
@@ -482,6 +483,7 @@ let currentScore = 0;
 let peakHourActive = false;
 let peakCountdownSeconds = PEAK_START_DELAY_SECONDS;
 let peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
+let successEffectSecondsRemaining = 0;
 let scorePersistenceAvailable = true;
 let dualTargetStreakSeconds = 0;
 let longestDualTargetStreakSeconds = 0;
@@ -1207,6 +1209,23 @@ function drawPanel(x, y, width, height, fill = COLORS.panel) {
   context.stroke();
 }
 
+function drawPulsingOutline(x, y, width, height, color, pulse, expansion = 0) {
+  context.save();
+  context.globalAlpha = 0.2 + pulse * 0.5;
+  context.strokeStyle = color;
+  context.lineWidth = 1 + pulse;
+  context.beginPath();
+  context.roundRect(
+    x - expansion,
+    y - expansion,
+    width + expansion * 2,
+    height + expansion * 2,
+    10 + expansion
+  );
+  context.stroke();
+  context.restore();
+}
+
 function drawBackground() {
   const gradient = context.createLinearGradient(0, 0, GAME_WIDTH, GAME_HEIGHT);
   gradient.addColorStop(0, "#0a1a26");
@@ -1247,11 +1266,13 @@ function drawHeader(progress, hazardWarnings, interferedConnections) {
     .sort((first, second) =>
       first.secondsUntilImpact - second.secondsUntilImpact
     )[0];
+  const warningPulse = (Math.sin(animationTime * 8) + 1) / 2;
   if (interferedConnections.length > 0) {
     const affectedRoutes = interferedConnections
       .map(connection => connection.warningLabel)
       .join(" + ");
     drawPanel(282, 51, 500, 24, "#38212a");
+    drawPulsingOutline(282, 51, 500, 24, COLORS.red, warningPulse, 1);
     drawText(
       `INTERFERENCE: ${affectedRoutes} · BOOST OUTPUT TO COVER 8% LOSS`,
       292,
@@ -1262,6 +1283,7 @@ function drawHeader(progress, hazardWarnings, interferedConnections) {
     );
   } else if (nextHazardWarning) {
     drawPanel(282, 51, 500, 24, "#332c1c");
+    drawPulsingOutline(282, 51, 500, 24, COLORS.amber, warningPulse, 1);
     drawText(
       `WARNING: ${nextHazardWarning.connection.warningLabel} INTERFERENCE IN ${nextHazardWarning.secondsUntilImpact.toFixed(1)}s · PREPARE OUTPUT`,
       292,
@@ -1313,6 +1335,92 @@ function drawGridBackground() {
   context.restore();
 }
 
+function getPolylineLength(points) {
+  let length = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    length += Math.hypot(
+      points[index][0] - points[index - 1][0],
+      points[index][1] - points[index - 1][1]
+    );
+  }
+  return length;
+}
+
+function getPointAlongPolyline(points, distance, totalLength) {
+  let traversed = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const start = points[index - 1];
+    const end = points[index];
+    const segmentLength = Math.hypot(end[0] - start[0], end[1] - start[1]);
+    if (segmentLength > 0 && distance <= traversed + segmentLength) {
+      const progress = (distance - traversed) / segmentLength;
+      return {
+        x: start[0] + (end[0] - start[0]) * progress,
+        y: start[1] + (end[1] - start[1]) * progress
+      };
+    }
+    traversed += segmentLength;
+  }
+  const lastPoint = points[points.length - 1];
+  return totalLength > 0
+    ? { x: lastPoint[0], y: lastPoint[1] }
+    : { x: points[0][0], y: points[0][1] };
+}
+
+function drawFlowParticles(points, flowMW, color, interfered) {
+  const pathLength = getPolylineLength(points);
+  if (pathLength === 0) {
+    return;
+  }
+  const particleCount = Math.min(4, Math.max(1, Math.ceil(flowMW / 14)));
+  context.save();
+  for (let index = 0; index < particleCount; index += 1) {
+    const distance = (animationTime * 52 + pathLength * index / particleCount)
+      % pathLength;
+    const point = getPointAlongPolyline(points, distance, pathLength);
+    const pulse = (Math.sin(animationTime * 9 + index * 1.7) + 1) / 2;
+    context.globalAlpha = 0.7 + pulse * 0.3;
+    context.beginPath();
+    context.arc(point.x, point.y, 3, 0, Math.PI * 2);
+    context.strokeStyle = color;
+    context.lineWidth = 1;
+    context.stroke();
+    context.beginPath();
+    context.arc(point.x, point.y, 1.5, 0, Math.PI * 2);
+    context.fillStyle = interfered ? "#fff0d0" : "#e7fbff";
+    context.fill();
+  }
+  context.restore();
+}
+
+function drawInterruptionSparks(points) {
+  const pathLength = getPolylineLength(points);
+  if (pathLength === 0) {
+    return;
+  }
+  const center = getPointAlongPolyline(points, pathLength / 2, pathLength);
+  const pulse = (Math.sin(animationTime * 20 + center.x * 0.04) + 1) / 2;
+  if (pulse < 0.2) {
+    return;
+  }
+
+  context.save();
+  context.globalAlpha = 0.3 + pulse * 0.6;
+  context.strokeStyle = COLORS.amber;
+  context.lineWidth = 1.2;
+  context.lineCap = "round";
+  for (let index = 0; index < 3; index += 1) {
+    const offset = (index - 1) * 5;
+    context.beginPath();
+    context.moveTo(center.x + offset - 2, center.y + 3);
+    context.lineTo(center.x + offset + 1, center.y);
+    context.lineTo(center.x + offset - 1, center.y - 3);
+    context.lineTo(center.x + offset + 2, center.y - 6);
+    context.stroke();
+  }
+  context.restore();
+}
+
 function drawPowerLine(points, color, blocked = false, flowMW = 0,
   interfered = false, warning = false) {
   context.beginPath();
@@ -1329,10 +1437,12 @@ function drawPowerLine(points, color, blocked = false, flowMW = 0,
   const disrupted = blocked || interfered;
   const lineColor = disrupted ? COLORS.red : warning ? COLORS.amber : color;
   context.setLineDash(disrupted || warning ? [6, 5] : []);
+  context.lineDashOffset = -animationTime * (disrupted ? 42 : warning ? 26 : 0);
   context.strokeStyle = lineColor;
   context.lineWidth = 2;
   context.stroke();
   context.setLineDash([]);
+  context.lineDashOffset = 0;
 
   if (!blocked && flowMW > 0) {
     context.save();
@@ -1343,6 +1453,11 @@ function drawPowerLine(points, color, blocked = false, flowMW = 0,
     context.lineWidth = 2;
     context.stroke();
     context.restore();
+    drawFlowParticles(points, flowMW, lineColor, interfered);
+  }
+
+  if (interfered) {
+    drawInterruptionSparks(points);
   }
 
   for (const [x, y] of points.slice(1, -1)) {
@@ -1367,6 +1482,29 @@ function drawGenerator(generator) {
     context.globalAlpha = glow;
     context.beginPath();
     context.arc(x + 22, centerY, 16, 0, Math.PI * 2);
+    context.fillStyle = generator.color;
+    context.fill();
+    context.restore();
+
+    const rotorAngle = animationTime * (3 + generator.outputMW / 20);
+    context.save();
+    context.globalAlpha = 0.55;
+    context.strokeStyle = generator.color;
+    context.lineWidth = 1;
+    context.setLineDash([5, 4]);
+    context.lineDashOffset = -animationTime * 18;
+    context.beginPath();
+    context.arc(x + 22, centerY, 15, 0, Math.PI * 2);
+    context.stroke();
+    context.setLineDash([]);
+    context.beginPath();
+    context.arc(
+      x + 22 + Math.cos(rotorAngle) * 15,
+      centerY + Math.sin(rotorAngle) * 15,
+      2,
+      0,
+      Math.PI * 2
+    );
     context.fillStyle = generator.color;
     context.fill();
     context.restore();
@@ -1486,17 +1624,23 @@ function drawHazards() {
       continue;
     }
 
-    const pulse = 0.12 + (Math.sin(animationTime * 7) + 1) * 0.05;
+    const pulse = (Math.sin(animationTime * 7) + 1) / 2;
     context.save();
-    context.globalAlpha = pulse;
+    context.globalAlpha = 0.08 + pulse * 0.12;
     context.beginPath();
     context.arc(hazard.x + hazard.width / 2, hazard.y + hazard.height / 2,
-      hazard.width * 0.8, 0, Math.PI * 2);
+      hazard.width * 0.8 + pulse * 5, 0, Math.PI * 2);
     context.fillStyle = hazard.color;
     context.fill();
+    context.globalAlpha = 0.25 + pulse * 0.35;
+    context.strokeStyle = hazard.color;
+    context.lineWidth = 1;
+    context.stroke();
     context.restore();
 
     drawPanel(hazard.x, hazard.y, hazard.width, hazard.height, "#3a1c26");
+    context.save();
+    context.globalAlpha = 0.65 + pulse * 0.35;
     context.strokeStyle = hazard.color;
     context.lineWidth = 1.5;
     context.beginPath();
@@ -1505,6 +1649,7 @@ function drawHazards() {
     context.moveTo(hazard.x + hazard.width / 2, hazard.y + 7);
     context.lineTo(hazard.x + hazard.width / 2, hazard.y + hazard.height - 7);
     context.stroke();
+    context.restore();
   }
 }
 
@@ -1607,12 +1752,21 @@ function drawPriorityTargetIndicators(distribution) {
   getPriorityTargets().forEach((target, index) => {
     const status = getPriorityTargetStatus(target, distribution);
     const x = 420 + index * 104;
+    const pulse = (Math.sin(animationTime * 5 + index * 1.7) + 1) / 2;
     const background = status.inRange
       ? "#102b2b"
       : status.label === "BLOCKED" || status.label === "LOW"
         ? "#30202a"
         : "#332c1c";
+    context.save();
+    context.globalAlpha = 0.08 + pulse * 0.1;
+    context.fillStyle = status.color;
+    context.beginPath();
+    context.roundRect(x - 2, 89, 104, 28, 10);
+    context.fill();
+    context.restore();
     drawPanel(x, 91, 100, 24, background);
+    drawPulsingOutline(x, 91, 100, 24, status.color, pulse, 1);
     drawText(`${target.priorityTarget}: ${status.label}`, x + 6, 103,
       7, status.color, "700");
     drawText(`${formatMW(status.deliveredMW)}/${status.minimumMW}-${status.maximumMW} MW`,
@@ -1998,6 +2152,7 @@ function resetLevel() {
   precisionBonusCount = 0;
   balanceCompletions = 0;
   animationTime = 0;
+  successEffectSecondsRemaining = 0;
   outputAtDragStart = null;
   transitionGameState(GAME_STATES.START);
 }
@@ -2149,6 +2304,13 @@ function handleKeyDown(event) {
 
 function update(deltaSeconds) {
   if (gameState !== GAME_STATES.PLAYING) {
+    if (gameState === GAME_STATES.COMPLETED && successEffectSecondsRemaining > 0) {
+      animationTime += deltaSeconds;
+      successEffectSecondsRemaining = Math.max(
+        0,
+        successEffectSecondsRemaining - deltaSeconds
+      );
+    }
     return;
   }
 
@@ -2178,6 +2340,7 @@ function update(deltaSeconds) {
       imbalanceSeconds = 0;
       balanceCompletions += 1;
       awardPoints(BALANCED_LEVEL_POINTS);
+      successEffectSecondsRemaining = SUCCESS_EFFECT_SECONDS;
       transitionGameState(GAME_STATES.COMPLETED);
       playFeedbackSound(880, 0.32);
       return;
@@ -2240,6 +2403,24 @@ function drawStateOverlay() {
   context.fillStyle = "rgba(3, 10, 15, 0.78)";
   context.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
   drawPanel(270, 135, 420, 300, COLORS.panel);
+  if (gameState === GAME_STATES.COMPLETED && successEffectSecondsRemaining > 0) {
+    const progress = 1 - successEffectSecondsRemaining / SUCCESS_EFFECT_SECONDS;
+    const expansion = progress * 12;
+    context.save();
+    context.globalAlpha = 1 - progress;
+    context.strokeStyle = COLORS.green;
+    context.lineWidth = 2 - progress;
+    context.beginPath();
+    context.roundRect(
+      270 - expansion,
+      135 - expansion,
+      420 + expansion * 2,
+      300 + expansion * 2,
+      10 + expansion
+    );
+    context.stroke();
+    context.restore();
+  }
   drawText(title,
     GAME_WIDTH / 2, 204, 20, accent, "700", "center");
   drawText(firstMessage, GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");

@@ -11,18 +11,22 @@ The animation loop in `main.js` uses `requestAnimationFrame` and passes a
 delta-time value to `update()` for game state logic.
 The game opens in its start state; click **Start Level** or press Enter/Space to play.
 During play, click **Pause** or press P/Escape to pause. Pausing freezes hazards,
-generator animations, and the imbalance timer without resetting generator
-outputs, demand, or level progress. Resume to continue; completed and failed
-states offer a level restart.
+flow and generator animations, target indicators, and the imbalance and peak
+timers without resetting generator outputs, demand, or level progress. Resume
+to continue; completed and failed states offer a level restart.
 Grid sprites are positioned as fixed-size game objects; each has a 4 px inset
 rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 
 Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, drag the output slider, or use the **-1**/**+1** controls to
 change its output in 1 MW steps.
-Activation pulses the generator, and live routes show moving electricity-flow
-highlights. Short Web Audio tones confirm generator and route controls, output
-changes, and level outcomes; sound begins on the first supported user action.
+Active generators show a rotating energy ring, and activation pulses the
+generator. Live routes carry moving electricity particles; target indicators
+pulse with their status, hazard warnings pulse before interference, and
+interfered routes crackle with sparks. A brief expanding green pulse celebrates
+successful peak balancing. Short Web Audio tones confirm generator and route
+controls, output changes, and level outcomes; sound begins on the first
+supported user action.
 The status bar tracks total generated power and net generation-demand balance.
 Generator cards show RUN, IDLE, or OFF at a glance; the selected generator's
 controls panel displays its full operating status.
