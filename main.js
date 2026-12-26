@@ -94,6 +94,7 @@ const consumers = [
     name: "NORTH DISTRICT",
     kind: "RESIDENTIAL",
     priorityTarget: "A",
+    acceptablePowerRange: { minimumMW: 10, maximumMW: 12 },
     demandMW: 12
   }),
   createGameObject("consumer", 500, 204, 140, 56, {
@@ -101,6 +102,7 @@ const consumers = [
     name: "EAST CLINIC",
     kind: "PUBLIC SERVICES",
     priorityTarget: "B",
+    acceptablePowerRange: { minimumMW: 8, maximumMW: 10 },
     demandMW: 10
   }),
   createGameObject("consumer", 500, 288, 140, 56, {
@@ -297,13 +299,38 @@ function getPriorityTargets() {
   return consumers.filter(consumer => consumer.priorityTarget);
 }
 
+function getPriorityTargetStatus(consumer, distribution) {
+  const delivery = distribution.deliveryByConsumer[consumer.id];
+  const range = consumer.acceptablePowerRange;
+  const inRange = delivery.deliveredMW >= range.minimumMW
+    && delivery.deliveredMW <= range.maximumMW;
+  return {
+    inRange,
+    label: inRange
+      ? "IN RANGE"
+      : delivery.blocked
+        ? "BLOCKED"
+        : delivery.deliveredMW < range.minimumMW
+          ? "LOW"
+          : "HIGH",
+    deliveredMW: delivery.deliveredMW,
+    minimumMW: range.minimumMW,
+    maximumMW: range.maximumMW,
+    color: inRange
+      ? COLORS.green
+      : delivery.blocked || delivery.deliveredMW < range.minimumMW
+        ? COLORS.red
+        : COLORS.amber
+  };
+}
+
 function getPriorityTargetCount(distribution) {
   return getPriorityTargets().filter(consumer =>
-    distribution.deliveryByConsumer[consumer.id].deliveredMW >= consumer.demandMW
+    getPriorityTargetStatus(consumer, distribution).inRange
   ).length;
 }
 
-function arePriorityTargetsPowered(distribution) {
+function arePriorityTargetsInRange(distribution) {
   const targets = getPriorityTargets();
   return targets.length === 2 && getPriorityTargetCount(distribution) === targets.length;
 }
@@ -552,7 +579,7 @@ function getLevelProgress(distribution) {
 
   if (generationMW !== demandMW
     || distribution.totalDeliveredMW < demandMW
-    || !arePriorityTargetsPowered(distribution)) {
+    || !arePriorityTargetsInRange(distribution)) {
     const instruction = generationMW < demandMW
       ? `RAISE OUTPUT TO ${demandMW} MW`
       : generationMW > demandMW
@@ -567,7 +594,7 @@ function getLevelProgress(distribution) {
 
   return {
     step: "LEVEL COMPLETE",
-    instruction: "SUPPLY MATCHED; ALL ZONES POWERED",
+    instruction: "BOTH TARGETS IN RANGE; GRID BALANCED",
     color: COLORS.green
   };
 }
@@ -933,11 +960,27 @@ function drawConsumer(consumer, delivery) {
     x + width - 12, y + 39, 8, deliveryStatus.color, "700", "right");
 }
 
+function drawPriorityTargetIndicators(distribution) {
+  getPriorityTargets().forEach((target, index) => {
+    const status = getPriorityTargetStatus(target, distribution);
+    const x = 420 + index * 104;
+    const background = status.inRange
+      ? "#102b2b"
+      : status.label === "BLOCKED" || status.label === "LOW"
+        ? "#30202a"
+        : "#332c1c";
+    drawPanel(x, 91, 100, 24, background);
+    drawText(`${target.priorityTarget}: ${status.label}`, x + 6, 103,
+      7, status.color, "700");
+    drawText(`${status.deliveredMW}/${status.minimumMW}-${status.maximumMW} MW`,
+      x + 94, 103, 7, status.color, "600", "right");
+  });
+}
+
 function drawGridMap(distribution) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 11, COLORS.text, "700");
-  drawText("POWER TARGETS A + B SIMULTANEOUSLY",
-    632, 103, 9, COLORS.muted, "600", "right");
+  drawPriorityTargetIndicators(distribution);
   drawGridBackground();
 
   for (const connection of connections) {
@@ -973,7 +1016,7 @@ function drawDistributionPanel(distribution, progress) {
   const targetCount = getPriorityTargetCount(distribution);
   const targetTotal = getPriorityTargets().length;
   const targetColor = targetCount === targetTotal ? COLORS.green : COLORS.amber;
-  drawText(`TARGETS ${targetCount}/${targetTotal}`, 918, 103, 8,
+  drawText(`IN RANGE ${targetCount}/${targetTotal}`, 918, 103, 8,
     targetColor, "700", "right");
 
   if (selectedGenerator) {
@@ -1317,7 +1360,7 @@ function update(deltaSeconds) {
   const demandMW = getTotalDemandMW();
   if (distribution.totalDeliveredMW >= demandMW) {
     shortageSeconds = 0;
-    if (getTotalGenerationMW() === demandMW && arePriorityTargetsPowered(distribution)) {
+    if (getTotalGenerationMW() === demandMW && arePriorityTargetsInRange(distribution)) {
       levelOutcome = "complete";
       playFeedbackSound(880, 0.32);
     }
@@ -1341,7 +1384,7 @@ function drawLevelOutcome() {
     GAME_WIDTH / 2, 204, 20, accent, "700", "center");
 
   if (completed) {
-    drawText("BOTH PRIORITY TARGETS POWERED",
+    drawText("BOTH TARGETS WITHIN RANGE",
       GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
     drawText(`ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW`,
       GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");

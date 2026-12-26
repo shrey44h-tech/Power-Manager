@@ -23,7 +23,8 @@ controls panel displays its full operating status.
 Consumer zones are shown as building sprites with individual MW requirements.
 Total electricity demand is summed from those requirements and remains visible
 in the HUD while generator controls are open. Priority targets A and B must
-both be fully powered at the same time.
+both stay within their own acceptable delivered-power ranges at the same time.
+North District (A) accepts 10–12 MW; East Clinic (B) accepts 8–10 MW.
 
 The primary objective is to match total generation to total demand (0 MW net
 balance). The HUD reports **Balanced** at zero, **Overloaded** when generation
@@ -48,13 +49,15 @@ Level 01 starts with River Hydro offline at 30 MW and Wind Farm offline at
 require 12 MW, 10 MW, 18 MW, and 14 MW respectively, for a total demand of
 54 MW. Activate both generators, restore the blocked East Clinic feed, then
 adjust their combined output to 54 MW. North District (Target A) and East
-Clinic (Target B) must be powered simultaneously, along with the remaining
-loads, to balance the grid. Three fixed obstacles mark blocked areas without
-overlapping interactive objects or power routes.
+Clinic (Target B) must both remain in their acceptable ranges (10–12 MW and
+8–10 MW) simultaneously, along with the remaining loads, to balance the grid.
+The HUD shows a separate live status and delivered-power range for each target.
+Three fixed obstacles mark blocked areas without overlapping interactive
+objects or power routes.
 
 The planned shortage at the start does not count toward failure. After either
 generator is first activated, unmet demand starts a 60-second continuous
 shortage timer; serving every consumer resets it. Matching generation exactly
-to demand with every consumer served completes the level. Completion and
-failure each display a **Retry Level** button, which restores both generator
-setpoints and the blocked East Clinic feed.
+to demand with every consumer served and both targets in range completes the
+level. Completion and failure each display a **Retry Level** button, which
+restores both generator setpoints and the blocked East Clinic feed.
