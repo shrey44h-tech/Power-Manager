@@ -76,20 +76,17 @@ const consumers = [
   createGameObject("consumer", 500, 132, 140, 56, {
     name: "NORTH DISTRICT",
     kind: "RESIDENTIAL",
-    demandMW: 24,
-    level: 0.68
+    demandMW: 24
   }),
   createGameObject("consumer", 500, 230, 140, 56, {
     name: "EAST WORKS",
     kind: "INDUSTRIAL",
-    demandMW: 31,
-    level: 0.84
+    demandMW: 31
   }),
   createGameObject("consumer", 500, 328, 140, 56, {
     name: "SOUTH QUARTER",
     kind: "COMMERCIAL",
-    demandMW: 15,
-    level: 0.52
+    demandMW: 15
   })
 ];
 
@@ -156,6 +153,10 @@ function getTotalGenerationMW() {
 
 function getTotalDemandMW() {
   return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
+}
+
+function getMaximumConsumerDemandMW() {
+  return Math.max(...consumers.map(consumer => consumer.demandMW), 1);
 }
 
 function drawText(text, x, y, size, color, weight = "400", align = "left") {
@@ -346,17 +347,68 @@ function drawDistributionSprite(object) {
   drawText(object.name, x + width / 2, y + 58, 8, COLORS.cyan, "700", "center");
 }
 
-function drawConsumer(consumer) {
-  const { x, y, width, height } = consumer;
-  const centerY = y + height / 2;
-  drawPanel(x, y, width, height, "#10222e");
+function drawBuildingSprite(consumer) {
+  const x = consumer.x + 6;
+  const y = consumer.y + 12;
+  const accent = consumer.kind === "INDUSTRIAL" ? COLORS.amber : COLORS.cyan;
+
+  context.fillStyle = "#17313e";
+  context.strokeStyle = accent;
+  context.lineWidth = 1.25;
+
+  if (consumer.kind === "RESIDENTIAL") {
+    context.beginPath();
+    context.moveTo(x, y + 14);
+    context.lineTo(x + 11, y + 3);
+    context.lineTo(x + 22, y + 14);
+    context.closePath();
+    context.fill();
+    context.stroke();
+    context.fillRect(x + 3, y + 14, 16, 16);
+    context.strokeRect(x + 3, y + 14, 16, 16);
+    context.fillStyle = accent;
+    context.fillRect(x + 6, y + 18, 3, 3);
+    context.fillRect(x + 13, y + 18, 3, 3);
+    context.fillRect(x + 9, y + 24, 4, 6);
+    return;
+  }
+
+  if (consumer.kind === "INDUSTRIAL") {
+    context.fillRect(x + 1, y + 14, 23, 16);
+    context.strokeRect(x + 1, y + 14, 23, 16);
+    context.fillRect(x + 17, y + 3, 4, 12);
+    context.beginPath();
+    context.moveTo(x + 1, y + 14);
+    context.lineTo(x + 1, y + 9);
+    context.lineTo(x + 8, y + 14);
+    context.lineTo(x + 8, y + 9);
+    context.lineTo(x + 15, y + 14);
+    context.stroke();
+    context.fillStyle = accent;
+    context.fillRect(x + 5, y + 20, 3, 3);
+    context.fillRect(x + 12, y + 20, 3, 3);
+    context.fillRect(x + 19, y + 20, 3, 3);
+    return;
+  }
 
   context.beginPath();
-  context.arc(x + 13, centerY, 4, 0, Math.PI * 2);
-  context.fillStyle = COLORS.green;
+  context.roundRect(x + 4, y, 18, 30, 2);
   context.fill();
-  drawText(consumer.name, x + 25, y + 17, 9, COLORS.text, "700");
-  drawText(consumer.kind, x + 12, y + 39, 8, COLORS.muted, "500");
+  context.stroke();
+  context.fillStyle = accent;
+  for (let row = 0; row < 4; row += 1) {
+    context.fillRect(x + 8, y + 4 + row * 6, 3, 3);
+    context.fillRect(x + 15, y + 4 + row * 6, 3, 3);
+  }
+}
+
+function drawConsumer(consumer) {
+  const { x, y, width, height } = consumer;
+  drawPanel(x, y, width, height, "#10222e");
+
+  drawBuildingSprite(consumer);
+  drawText(consumer.name, x + 34, y + 17, 9, COLORS.text, "700");
+  drawText(consumer.kind, x + 34, y + 39, 8, COLORS.muted, "500");
   drawText(`${consumer.demandMW} MW`, x + width - 12, y + 39, 9, COLORS.cyan, "600", "right");
 }
 
@@ -396,6 +448,7 @@ function drawDistributionPanel() {
   drawText("DISTRIBUTION", 682, 103, 10, COLORS.text, "700");
   drawText("LIVE LOAD", 918, 103, 8, COLORS.muted, "600", "right");
 
+  const maxDemandMW = getMaximumConsumerDemandMW();
   consumers.forEach((consumer, index) => {
     const y = 124 + index * 84;
     drawPanel(680, y, 240, 74, "#10222e");
@@ -409,7 +462,7 @@ function drawDistributionPanel() {
     context.fillStyle = "#203743";
     context.fill();
     context.beginPath();
-    context.roundRect(694, y + 57, 212 * consumer.level, 4, 2);
+    context.roundRect(694, y + 57, 212 * consumer.demandMW / maxDemandMW, 4, 2);
     context.fillStyle = index === 1 ? COLORS.amber : COLORS.cyan;
     context.fill();
   });
@@ -509,8 +562,8 @@ function drawStatusBar() {
   drawText(`${getTotalGenerationMW()} MW`, 194, 505, 11, COLORS.text, "700");
   drawText(hasShortfall ? "CAPACITY DEFICIT" : "AVAILABLE CAPACITY", 410, 487, 8, COLORS.muted, "600");
   drawText(`${netCapacityMW} MW`, 410, 505, 11, hasShortfall ? COLORS.amber : COLORS.text, "700");
-  drawText("NETWORK", 628, 487, 8, COLORS.muted, "600");
-  drawText("6 NODES CONNECTED", 628, 505, 10, COLORS.cyan, "700");
+  drawText("TOTAL DEMAND", 628, 487, 8, COLORS.muted, "600");
+  drawText(`${getTotalDemandMW()} MW`, 628, 505, 11, COLORS.text, "700");
   drawText("SHIFT A  ·  08:00", 916, 497, 9, COLORS.muted, "600", "right");
 }
 

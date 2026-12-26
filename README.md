@@ -16,3 +16,6 @@ Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, and drag the output slider to change its generation level.
 The status bar tracks total generated power and available capacity; generators
 show as generating, standby, or offline based on their current state and output.
+Consumer zones are shown as building sprites with individual MW requirements.
+Total electricity demand is summed from those requirements and remains visible
+in the HUD while generator controls are open.
