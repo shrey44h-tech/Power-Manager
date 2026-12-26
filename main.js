@@ -3,6 +3,7 @@
 const GAME_WIDTH = 960;
 const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
+const SHORTAGE_FAILURE_SECONDS = 60;
 const COLORS = {
   background: "#07131d",
   panel: "#0d1d29",
@@ -164,8 +165,12 @@ validateObstaclePlacements();
 
 const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
 const OUTPUT_SLIDER_BOUNDS = { x: 694, y: 258, width: 212, height: 20 };
+const RETRY_BUTTON_BOUNDS = { x: 370, y: 320, width: 220, height: 46 };
 let selectedGeneratorId = null;
 let draggingOutputSlider = false;
+let levelStarted = false;
+let shortageSeconds = 0;
+let levelOutcome = null;
 
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
@@ -849,6 +854,12 @@ function drawGeneratorControls(generator, distribution, progress) {
 
 function drawStatusBar(distribution) {
   const gridStatus = getGridStatus(distribution);
+  const shortageActive = levelStarted
+    && shortageSeconds > 0
+    && distribution.totalDeliveredMW < getTotalDemandMW();
+  const statusMessage = shortageActive
+    ? `FAILURE IN ${Math.ceil(SHORTAGE_FAILURE_SECONDS - shortageSeconds)}s`
+    : "SHIFT A  ·  08:00";
   const balanceText = gridStatus.balanceMW > 0
     ? `+${gridStatus.balanceMW} MW`
     : `${gridStatus.balanceMW} MW`;
@@ -872,7 +883,8 @@ function drawStatusBar(distribution) {
   drawText(balanceText, 410, 505, 11, gridStatus.color, "700");
   drawText("TOTAL DEMAND", 628, 487, 8, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 628, 505, 11, COLORS.text, "700");
-  drawText("SHIFT A  ·  08:00", 916, 497, 9, COLORS.muted, "600", "right");
+  drawText(statusMessage, 916, 497, 9,
+    shortageActive ? COLORS.red : COLORS.muted, "600", "right");
 }
 
 function getCanvasPoint(event) {
@@ -933,6 +945,22 @@ function setGeneratorOutputFromPoint(generator, pointX) {
   generator.outputMW = Math.round(generator.maxOutputMW * ratio);
 }
 
+function resetLevel() {
+  for (const generator of generators) {
+    generator.active = false;
+    generator.outputMW = 30;
+  }
+  for (const connection of connections) {
+    connection.blocked = connection.id === "south-feed";
+  }
+
+  selectedGeneratorId = null;
+  draggingOutputSlider = false;
+  levelStarted = false;
+  shortageSeconds = 0;
+  levelOutcome = null;
+}
+
 function handlePointerDown(event) {
   if (event.pointerType === "mouse" && event.button !== 0) {
     return;
@@ -943,9 +971,21 @@ function handlePointerDown(event) {
     return;
   }
 
+  if (levelOutcome) {
+    if (pointInBounds(point.x, point.y, RETRY_BUTTON_BOUNDS)) {
+      resetLevel();
+    }
+    event.preventDefault();
+    render();
+    return;
+  }
+
   const selectedGenerator = getSelectedGenerator();
   if (selectedGenerator && pointInBounds(point.x, point.y, CONTROL_BUTTON_BOUNDS)) {
     selectedGenerator.active = !selectedGenerator.active;
+    if (selectedGenerator.active) {
+      levelStarted = true;
+    }
   } else if (selectedGenerator && pointInBounds(point.x, point.y, OUTPUT_SLIDER_BOUNDS)) {
     draggingOutputSlider = true;
     setGeneratorOutputFromPoint(selectedGenerator, point.x);
@@ -970,7 +1010,7 @@ function handlePointerDown(event) {
 }
 
 function handlePointerMove(event) {
-  if (!draggingOutputSlider) {
+  if (levelOutcome || !draggingOutputSlider) {
     return;
   }
 
@@ -986,7 +1026,59 @@ function stopDraggingOutput() {
   draggingOutputSlider = false;
 }
 
-function update() {}
+function update(deltaSeconds) {
+  if (levelOutcome) {
+    return;
+  }
+
+  if (!levelStarted) {
+    return;
+  }
+
+  const distribution = calculateDistribution();
+  const demandMW = getTotalDemandMW();
+  if (distribution.totalDeliveredMW >= demandMW) {
+    shortageSeconds = 0;
+    if (getTotalGenerationMW() === demandMW) {
+      levelOutcome = "complete";
+    }
+    return;
+  }
+
+  shortageSeconds += deltaSeconds;
+  if (shortageSeconds >= SHORTAGE_FAILURE_SECONDS) {
+    levelOutcome = "failed";
+  }
+}
+
+function drawLevelOutcome() {
+  const completed = levelOutcome === "complete";
+  const accent = completed ? COLORS.green : COLORS.red;
+  context.fillStyle = "rgba(3, 10, 15, 0.78)";
+  context.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+  drawPanel(270, 151, 420, 238, COLORS.panel);
+  drawText(completed ? "LEVEL COMPLETE" : "POWER SHORTAGE",
+    GAME_WIDTH / 2, 204, 20, accent, "700", "center");
+
+  if (completed) {
+    drawText("ALL CONSUMERS SERVED",
+      GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
+    drawText(`SUPPLY MATCHED AT ${getTotalDemandMW()} MW`,
+      GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
+  } else {
+    drawText(`DEMAND UNMET FOR ${SHORTAGE_FAILURE_SECONDS} SECONDS`,
+      GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
+    drawText("RESTORE POWER AND TRY AGAIN",
+      GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
+  }
+
+  drawPanel(RETRY_BUTTON_BOUNDS.x, RETRY_BUTTON_BOUNDS.y,
+    RETRY_BUTTON_BOUNDS.width, RETRY_BUTTON_BOUNDS.height,
+    completed ? "#10332a" : "#38212a");
+  drawText("RETRY LEVEL", GAME_WIDTH / 2,
+    RETRY_BUTTON_BOUNDS.y + RETRY_BUTTON_BOUNDS.height / 2,
+    10, accent, "700", "center");
+}
 
 function render() {
   const distribution = calculateDistribution();
@@ -996,6 +1088,9 @@ function render() {
   drawGridMap(distribution);
   drawDistributionPanel(distribution, progress);
   drawStatusBar(distribution);
+  if (levelOutcome) {
+    drawLevelOutcome();
+  }
 }
 
 let previousFrameTime;

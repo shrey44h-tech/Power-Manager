@@ -42,3 +42,10 @@ Select and activate the generator, restore the blocked south route, then adjust
 output to 40 MW to serve all three consumers and balance the grid. Three fixed
 obstacles mark blocked areas without overlapping interactive objects or power
 routes.
+
+The planned shortage at the start does not count toward failure. After the
+generator is first activated, unmet demand starts a 60-second continuous
+shortage timer; serving every consumer resets it. Matching generation exactly
+to demand with every consumer served completes the level. Completion and
+failure each display a **Retry Level** button, which restores the initial
+generator output and blocked south route.
