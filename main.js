@@ -3,8 +3,9 @@
 const GAME_WIDTH = 960;
 const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
-const SHORTAGE_FAILURE_SECONDS = 60;
+const IMBALANCE_FAILURE_SECONDS = 60;
 const GENERATOR_PULSE_SECONDS = 0.65;
+const OUTPUT_STEP_MW = 1;
 const COLORS = {
   background: "#07131d",
   panel: "#0d1d29",
@@ -88,6 +89,7 @@ const generators = [
     active: false,
     initialOutputMW: 30,
     outputMW: 30,
+    targetOutputMW: 32,
     maxOutputMW: 32,
     color: COLORS.cyan,
     activationAnimationSeconds: 0,
@@ -100,6 +102,7 @@ const generators = [
     active: false,
     initialOutputMW: 20,
     outputMW: 20,
+    targetOutputMW: 22,
     maxOutputMW: 30,
     color: COLORS.amber,
     activationAnimationSeconds: 0,
@@ -270,12 +273,14 @@ function validateObstaclePlacements() {
 validateObstaclePlacements();
 
 const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
-const OUTPUT_SLIDER_BOUNDS = { x: 694, y: 258, width: 212, height: 20 };
+const OUTPUT_DECREMENT_BOUNDS = { x: 694, y: 258, width: 24, height: 20 };
+const OUTPUT_SLIDER_BOUNDS = { x: 734, y: 258, width: 130, height: 20 };
+const OUTPUT_INCREMENT_BOUNDS = { x: 880, y: 258, width: 24, height: 20 };
 const RETRY_BUTTON_BOUNDS = { x: 370, y: 320, width: 220, height: 46 };
 let selectedGeneratorId = null;
 let draggingOutputSlider = false;
 let levelStarted = false;
-let shortageSeconds = 0;
+let imbalanceSeconds = 0;
 let levelOutcome = null;
 let animationTime = 0;
 let audioContext = null;
@@ -333,12 +338,35 @@ function getGeneratorStatus(generator) {
   return { label: "GENERATING", shortLabel: "RUN", color: COLORS.green };
 }
 
+function getGeneratorTargetStatus(generator) {
+  if (!generator.active) {
+    return { label: "OFFLINE", color: COLORS.muted };
+  }
+  if (generator.outputMW === generator.targetOutputMW) {
+    return { label: "ON TARGET", color: COLORS.green };
+  }
+  if (generator.outputMW < generator.targetOutputMW) {
+    return { label: "LOW", color: COLORS.red };
+  }
+  return { label: "HIGH", color: COLORS.amber };
+}
+
 function getTotalGenerationMW() {
   return generators.reduce((total, generator) => total + getGeneratorOutput(generator), 0);
 }
 
 function getTotalDemandMW() {
   return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
+}
+
+function getGeneratorSetpointCount() {
+  return generators.filter(generator =>
+    generator.active && generator.outputMW === generator.targetOutputMW
+  ).length;
+}
+
+function areGeneratorSetpointsOnTarget() {
+  return generators.length > 0 && getGeneratorSetpointCount() === generators.length;
 }
 
 function getPriorityTargets() {
@@ -598,6 +626,12 @@ function getGridStatus(distribution) {
   if (balanceMW > 0) {
     return { label: "OVERLOADED", color: COLORS.amber, balanceMW };
   }
+  if (balanceMW < 0) {
+    return { label: "UNDERPOWERED", color: COLORS.red, balanceMW };
+  }
+  if (!areGeneratorSetpointsOnTarget()) {
+    return { label: "SETPOINT MISMATCH", color: COLORS.amber, balanceMW };
+  }
   return { label: "BALANCED", color: COLORS.green, balanceMW };
 }
 
@@ -605,6 +639,9 @@ function getLevelProgress(distribution) {
   const demandMW = getTotalDemandMW();
   const generationMW = getTotalGenerationMW();
   const inactiveGenerator = generators.find(generator => !generator.active);
+  const unmatchedGenerator = generators.find(generator =>
+    generator.outputMW !== generator.targetOutputMW
+  );
 
   if (inactiveGenerator) {
     const selectedGenerator = getSelectedGenerator();
@@ -634,12 +671,20 @@ function getLevelProgress(distribution) {
 
   if (generationMW !== demandMW
     || distribution.totalDeliveredMW < demandMW
-    || !arePriorityTargetsInRange(distribution)) {
-    const instruction = generationMW < demandMW
-      ? `RAISE OUTPUT TO ${demandMW} MW`
-      : generationMW > demandMW
-        ? `REDUCE OUTPUT TO ${demandMW} MW`
-        : "CHECK CONSUMER CONNECTIONS";
+    || !arePriorityTargetsInRange(distribution)
+    || !areGeneratorSetpointsOnTarget()) {
+    const adjustment = unmatchedGenerator
+      ? unmatchedGenerator.outputMW < unmatchedGenerator.targetOutputMW
+        ? "RAISE"
+        : "LOWER"
+      : null;
+    const instruction = unmatchedGenerator
+      ? `${adjustment} ${unmatchedGenerator.name} TO ${unmatchedGenerator.targetOutputMW} MW`
+      : generationMW < demandMW
+        ? `RAISE OUTPUT TO ${demandMW} MW`
+        : generationMW > demandMW
+          ? `REDUCE OUTPUT TO ${demandMW} MW`
+          : "CHECK CONSUMER CONNECTIONS";
     return {
       step: "STEP 3 OF 3",
       instruction,
@@ -649,7 +694,7 @@ function getLevelProgress(distribution) {
 
   return {
     step: "LEVEL COMPLETE",
-    instruction: "BOTH TARGETS IN RANGE; GRID BALANCED",
+    instruction: "TARGETS IN RANGE; SETPOINTS ON TARGET",
     color: COLORS.green
   };
 }
@@ -849,7 +894,8 @@ function drawGenerator(generator) {
     status.color, "700", "right");
   drawText(generator.name, x + 42, y + 31, 10, COLORS.text, "700");
   const outputColor = isGenerating ? generator.color : status.color;
-  drawText(`${getGeneratorOutput(generator)} MW`, x + 42, y + 47, 10, outputColor, "600");
+  drawText(`${generator.outputMW}/${generator.targetOutputMW} MW`,
+    x + 42, y + 47, 10, outputColor, "600");
 }
 
 function drawStorageSprite(object) {
@@ -1126,9 +1172,12 @@ function drawDistributionPanel(distribution, progress) {
 
 function drawGeneratorControls(generator, distribution, progress) {
   const status = getGeneratorStatus(generator);
+  const targetStatus = getGeneratorTargetStatus(generator);
   drawText("GENERATOR CONTROL", 682, 103, 11, COLORS.text, "700");
   drawText(generator.name, 684, 140, 12, COLORS.text, "700");
   drawText(generator.label, 684, 160, 9, COLORS.muted, "600");
+  drawText(`TARGET ${generator.targetOutputMW} MW · ${targetStatus.label}`,
+    916, 160, 8, targetStatus.color, "700", "right");
 
   const statusBackground = status.label === "GENERATING"
     ? "#102b2b"
@@ -1154,7 +1203,14 @@ function drawGeneratorControls(generator, distribution, progress) {
   );
 
   drawText("SET OUTPUT", 694, 244, 9, COLORS.muted, "600");
-  drawText(`${generator.outputMW} MW`, 906, 244, 11, COLORS.text, "700", "right");
+  drawText(`${generator.outputMW} / ${generator.targetOutputMW} MW`,
+    906, 244, 11, COLORS.text, "700", "right");
+
+  drawPanel(OUTPUT_DECREMENT_BOUNDS.x, OUTPUT_DECREMENT_BOUNDS.y,
+    OUTPUT_DECREMENT_BOUNDS.width, OUTPUT_DECREMENT_BOUNDS.height, "#152d38");
+  drawText("-1", OUTPUT_DECREMENT_BOUNDS.x + OUTPUT_DECREMENT_BOUNDS.width / 2,
+    OUTPUT_DECREMENT_BOUNDS.y + OUTPUT_DECREMENT_BOUNDS.height / 2,
+    8, COLORS.text, "700", "center");
 
   const sliderX = OUTPUT_SLIDER_BOUNDS.x;
   const sliderY = OUTPUT_SLIDER_BOUNDS.y + OUTPUT_SLIDER_BOUNDS.height / 2;
@@ -1174,6 +1230,12 @@ function drawGeneratorControls(generator, distribution, progress) {
   context.strokeStyle = generator.color;
   context.lineWidth = 2;
   context.stroke();
+
+  drawPanel(OUTPUT_INCREMENT_BOUNDS.x, OUTPUT_INCREMENT_BOUNDS.y,
+    OUTPUT_INCREMENT_BOUNDS.width, OUTPUT_INCREMENT_BOUNDS.height, "#152d38");
+  drawText("+1", OUTPUT_INCREMENT_BOUNDS.x + OUTPUT_INCREMENT_BOUNDS.width / 2,
+    OUTPUT_INCREMENT_BOUNDS.y + OUTPUT_INCREMENT_BOUNDS.height / 2,
+    8, COLORS.text, "700", "center");
 
   drawText("0 MW", sliderX, 287, 8, COLORS.muted, "500");
   drawText(`${generator.maxOutputMW} MW MAX`, sliderX + OUTPUT_SLIDER_BOUNDS.width, 287,
@@ -1202,12 +1264,21 @@ function drawGeneratorControls(generator, distribution, progress) {
 
 function drawStatusBar(distribution) {
   const gridStatus = getGridStatus(distribution);
-  const shortageActive = levelStarted
-    && shortageSeconds > 0
-    && distribution.totalDeliveredMW < getTotalDemandMW();
-  const statusMessage = shortageActive
-    ? `FAILURE IN ${Math.ceil(SHORTAGE_FAILURE_SECONDS - shortageSeconds)}s`
-    : "SHIFT A  ·  08:00";
+  const generationShortfallMW = Math.max(0, getTotalDemandMW() - getTotalGenerationMW());
+  const unservedMW = Math.max(0, getTotalDemandMW() - distribution.totalDeliveredMW);
+  const balanceFeedback = gridStatus.label === "OVERLOADED"
+    ? `EXCESS ${gridStatus.balanceMW} MW`
+    : gridStatus.label === "UNDERPOWERED"
+      ? unservedMW > generationShortfallMW
+        ? `UNSERVED ${unservedMW} MW`
+        : `SHORT ${generationShortfallMW} MW`
+      : gridStatus.label === "SETPOINT MISMATCH"
+        ? `SETPOINTS ${getGeneratorSetpointCount()}/${generators.length}`
+        : "GENERATION ON TARGET";
+  const penaltyActive = levelStarted && imbalanceSeconds > 0;
+  const statusMessage = penaltyActive
+    ? `PENALTY IN ${Math.ceil(IMBALANCE_FAILURE_SECONDS - imbalanceSeconds)}s`
+    : balanceFeedback;
   const balanceText = gridStatus.balanceMW > 0
     ? `+${gridStatus.balanceMW} MW`
     : `${gridStatus.balanceMW} MW`;
@@ -1232,7 +1303,7 @@ function drawStatusBar(distribution) {
   drawText("TOTAL DEMAND", 628, 487, 9, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 628, 505, 12, COLORS.text, "700");
   drawText(statusMessage, 916, 497, 9,
-    shortageActive ? COLORS.red : COLORS.muted, "600", "right");
+    penaltyActive ? COLORS.red : gridStatus.color, "600", "right");
 }
 
 function getCanvasPoint(event) {
@@ -1295,6 +1366,17 @@ function setGeneratorOutputFromPoint(generator, pointX) {
   generator.outputMW = Math.round(generator.maxOutputMW * ratio);
 }
 
+function adjustGeneratorOutput(generator, adjustmentMW) {
+  const previousOutputMW = generator.outputMW;
+  generator.outputMW = Math.max(
+    0,
+    Math.min(generator.maxOutputMW, generator.outputMW + adjustmentMW)
+  );
+  if (generator.outputMW !== previousOutputMW) {
+    playFeedbackSound(adjustmentMW > 0 ? 720 : 420, 0.1);
+  }
+}
+
 function resetLevel() {
   for (const generator of generators) {
     generator.active = false;
@@ -1318,7 +1400,7 @@ function resetLevel() {
   selectedGeneratorId = null;
   draggingOutputSlider = false;
   levelStarted = false;
-  shortageSeconds = 0;
+  imbalanceSeconds = 0;
   levelOutcome = null;
   outputAtDragStart = null;
 }
@@ -1353,6 +1435,12 @@ function handlePointerDown(event) {
     if (selectedGenerator.active) {
       levelStarted = true;
     }
+  } else if (selectedGenerator
+    && pointInBounds(point.x, point.y, OUTPUT_DECREMENT_BOUNDS)) {
+    adjustGeneratorOutput(selectedGenerator, -OUTPUT_STEP_MW);
+  } else if (selectedGenerator
+    && pointInBounds(point.x, point.y, OUTPUT_INCREMENT_BOUNDS)) {
+    adjustGeneratorOutput(selectedGenerator, OUTPUT_STEP_MW);
   } else if (selectedGenerator && pointInBounds(point.x, point.y, OUTPUT_SLIDER_BOUNDS)) {
     draggingOutputSlider = true;
     outputAtDragStart = selectedGenerator.outputMW;
@@ -1424,17 +1512,19 @@ function update(deltaSeconds) {
 
   const distribution = calculateDistribution();
   const demandMW = getTotalDemandMW();
-  if (distribution.totalDeliveredMW >= demandMW) {
-    shortageSeconds = 0;
-    if (getTotalGenerationMW() === demandMW && arePriorityTargetsInRange(distribution)) {
-      levelOutcome = "complete";
-      playFeedbackSound(880, 0.32);
-    }
+  const balanced = distribution.totalDeliveredMW >= demandMW
+    && getTotalGenerationMW() === demandMW
+    && arePriorityTargetsInRange(distribution)
+    && areGeneratorSetpointsOnTarget();
+  if (balanced) {
+    imbalanceSeconds = 0;
+    levelOutcome = "complete";
+    playFeedbackSound(880, 0.32);
     return;
   }
 
-  shortageSeconds += deltaSeconds;
-  if (shortageSeconds >= SHORTAGE_FAILURE_SECONDS) {
+  imbalanceSeconds += deltaSeconds;
+  if (imbalanceSeconds >= IMBALANCE_FAILURE_SECONDS) {
     levelOutcome = "failed";
     playFeedbackSound(190, 0.38);
   }
@@ -1455,9 +1545,9 @@ function drawLevelOutcome() {
     drawText(`ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW`,
       GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
   } else {
-    drawText(`DEMAND UNMET FOR ${SHORTAGE_FAILURE_SECONDS} SECONDS`,
+    drawText(`GRID IMBALANCE FOR ${IMBALANCE_FAILURE_SECONDS} SECONDS`,
       GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
-    drawText("RESTORE POWER AND TRY AGAIN",
+    drawText("CORRECT GENERATION AND TRY AGAIN",
       GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
   }
 
