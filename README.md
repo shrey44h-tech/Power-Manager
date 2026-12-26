@@ -4,8 +4,8 @@
 
 Open `index.html` in a modern browser to launch the single-screen power control
 room. Play through two Easy levels on the 960 × 540 logical canvas, which scales
-to fit the browser window and adjusts its rendering resolution for high-density
-displays.
+to fit the browser window. The backing resolution follows the displayed size
+and is capped at 2× for high-density screens.
 
 The animation loop in `main.js` uses `requestAnimationFrame` and passes a
 delta-time value to `update()` for game state logic.
@@ -17,6 +17,15 @@ to continue. Completing Level 01 advances to Level 02; retrying a level resets
 the current run score and metrics.
 Grid sprites are positioned as fixed-size game objects; each has a 4 px inset
 rectangular `collisionBounds` hitbox for pointer selection and collision checks.
+
+## Performance
+
+Gameplay updates and drawing are capped at 60 frames per second. Static screens
+are redrawn only after state-changing input or resize, and active frames reuse
+their calculated power distribution. Route geometry, path lengths, and adjacency
+are prepared once; runtime hazard collision checks only visit routes each hazard
+can reach. This reduces repeated work and limits high-DPI canvas memory on
+smaller screens.
 
 Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, drag the output slider, or use the **-1**/**+1** controls to
@@ -130,5 +139,6 @@ complete each level. The Level 01 completion screen offers **Next Level** and
 Open `tests.html` in a modern browser to run the standalone logic checks. The
 suite exhaustively checks more than 30,000 generator activation/output,
 demand-phase, and clinic-route combinations, verifies the two-step tutorial
-and level transitions, and simulates both hazards together through each
-level's peak demand.
+and level transitions, checks desktop/mobile canvas pixel-ratio cases, and
+simulates both hazards together through each level's peak demand. It also
+verifies frame distribution reuse and bounded runtime collision checks.

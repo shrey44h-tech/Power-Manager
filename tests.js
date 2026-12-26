@@ -7,10 +7,13 @@
     peakHourActive,
     peakCountdownSeconds,
     peakBalanceSecondsRemaining,
+    needsRender,
+    lastDistribution,
     selectedGeneratorId,
     imbalanceTimerStarted,
     imbalanceSeconds,
     currentScore,
+    totalDemandMW,
     dualTargetStreakSeconds,
     longestDualTargetStreakSeconds,
     rewardedTargetStreakSeconds,
@@ -50,6 +53,8 @@
   const failures = [];
   const originalAwardPoints = awardPoints;
   const originalPlayFeedbackSequence = playFeedbackSequence;
+  const originalCalculateDistribution = calculateDistribution;
+  const originalConnectionIntersectsBounds = connectionIntersectsBounds;
   let passed = 0;
 
   function assert(condition, message) {
@@ -107,6 +112,15 @@
       assert(HAZARD_WARNING_SECONDS >= 2, "Hazard warnings must provide at least two seconds.");
       assert(IMBALANCE_FAILURE_SECONDS === 60, "Easy recovery window must remain 60 seconds.");
       assert(PEAK_BALANCE_DURATION_SECONDS === 20, "Peak hold must remain 20 seconds.");
+    });
+
+    test("Canvas resolution stays bounded on desktop and mobile scales", () => {
+      assert(getCanvasPixelRatio(1, 1) === 1, "Desktop scale should use native resolution.");
+      assert(
+        Math.abs(getCanvasPixelRatio(0.4, 3) - 1.2) < 1e-9,
+        "Mobile backing resolution should follow its displayed size."
+      );
+      assert(getCanvasPixelRatio(1, 3) === MAX_CANVAS_PIXEL_RATIO, "High-DPI output should be capped.");
     });
 
     test("All generator outputs, activation states, demand phases, and routes", () => {
@@ -190,6 +204,36 @@
           assert(isGridBalanced(distribution), `Level ${level} failed its baseline balance.`);
         }
       }
+    });
+
+    test("One distribution calculation is reused for the game frame", () => {
+      configureLevel(1, false);
+      gameState = GAME_STATES.PLAYING;
+      let calculationCount = 0;
+      calculateDistribution = () => {
+        calculationCount += 1;
+        return originalCalculateDistribution();
+      };
+      const distribution = update(0.016);
+      render(distribution);
+      assert(calculationCount === 1, `Expected one distribution calculation, got ${calculationCount}.`);
+    });
+
+    test("Runtime collision checks only inspect hazard-affected routes", () => {
+      configureLevel(2, true);
+      hazards.forEach(hazard => {
+        hazard.active = true;
+      });
+      let collisionCheckCount = 0;
+      connectionIntersectsBounds = (...argumentsList) => {
+        collisionCheckCount += 1;
+        return originalConnectionIntersectsBounds(...argumentsList);
+      };
+      calculateDistribution();
+      assert(
+        collisionCheckCount <= hazards.length,
+        `Expected at most ${hazards.length} runtime geometry checks, got ${collisionCheckCount}.`
+      );
     });
 
     test("Concurrent hazards remain recoverable and predictable", () => {
@@ -284,15 +328,20 @@
     playFeedbackSound = originalPlayFeedbackSound;
     awardPoints = originalAwardPoints;
     playFeedbackSequence = originalPlayFeedbackSequence;
+    calculateDistribution = originalCalculateDistribution;
+    connectionIntersectsBounds = originalConnectionIntersectsBounds;
     currentLevel = state.currentLevel;
     gameState = state.gameState;
     peakHourActive = state.peakHourActive;
     peakCountdownSeconds = state.peakCountdownSeconds;
     peakBalanceSecondsRemaining = state.peakBalanceSecondsRemaining;
+    needsRender = state.needsRender;
+    lastDistribution = state.lastDistribution;
     selectedGeneratorId = state.selectedGeneratorId;
     imbalanceTimerStarted = state.imbalanceTimerStarted;
     imbalanceSeconds = state.imbalanceSeconds;
     currentScore = state.currentScore;
+    totalDemandMW = state.totalDemandMW;
     dualTargetStreakSeconds = state.dualTargetStreakSeconds;
     longestDualTargetStreakSeconds = state.longestDualTargetStreakSeconds;
     rewardedTargetStreakSeconds = state.rewardedTargetStreakSeconds;

@@ -3,6 +3,8 @@
 const GAME_WIDTH = 960;
 const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
+const TARGET_FRAME_INTERVAL_MS = 1000 / 60;
+const MAX_CANVAS_PIXEL_RATIO = 2;
 const IMBALANCE_FAILURE_SECONDS = 60;
 const BALANCED_LEVEL_POINTS = 100;
 const DUAL_TARGET_POINTS_PER_SECOND = 10;
@@ -184,6 +186,9 @@ const consumers = [
   })
 ];
 
+const priorityTargets = consumers.filter(consumer => consumer.priorityTarget);
+let totalDemandMW = consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
+
 const LEVEL_CONFIGURATIONS = [
   {
     difficulty: "EASY",
@@ -295,6 +300,57 @@ const connections = [
     blocked: false
   }
 ];
+
+function getPolylineMetrics(points) {
+  const segments = [];
+  let length = 0;
+  let minimumX = Infinity;
+  let minimumY = Infinity;
+  let maximumX = -Infinity;
+  let maximumY = -Infinity;
+
+  for (const [x, y] of points) {
+    minimumX = Math.min(minimumX, x);
+    minimumY = Math.min(minimumY, y);
+    maximumX = Math.max(maximumX, x);
+    maximumY = Math.max(maximumY, y);
+  }
+
+  for (let index = 1; index < points.length; index += 1) {
+    const start = points[index - 1];
+    const end = points[index];
+    const segmentLength = Math.hypot(end[0] - start[0], end[1] - start[1]);
+    segments.push({
+      start,
+      end,
+      length: segmentLength,
+      startDistance: length,
+      minimumX: Math.min(start[0], end[0]),
+      minimumY: Math.min(start[1], end[1]),
+      maximumX: Math.max(start[0], end[0]),
+      maximumY: Math.max(start[1], end[1])
+    });
+    length += segmentLength;
+  }
+
+  return {
+    points,
+    segments,
+    length,
+    bounds: { minimumX, minimumY, maximumX, maximumY }
+  };
+}
+
+const connectionsById = new Map();
+const connectionsByFrom = new Map();
+for (const connection of connections) {
+  connection.pathMetrics = getPolylineMetrics(connection.points);
+  connectionsById.set(connection.id, connection);
+  if (!connectionsByFrom.has(connection.from)) {
+    connectionsByFrom.set(connection.from, []);
+  }
+  connectionsByFrom.get(connection.from).push(connection);
+}
 
 const hazards = [
   createHazard("storm-sweep", 18, 18, {
@@ -506,6 +562,26 @@ function validateSceneGeometry() {
 
 validateSceneGeometry();
 
+const obstacleBlockedConnectionIds = new Set();
+const hazardsByConnection = new Map(
+  connections.map(connection => [connection.id, []])
+);
+for (const connection of connections) {
+  if (obstacles.some(obstacle => connectionIntersectsObstacle(connection, obstacle))) {
+    obstacleBlockedConnectionIds.add(connection.id);
+  }
+}
+for (const hazard of hazards) {
+  hazard.warningConnections = hazard.warningConnectionIds.map(connectionId => {
+    const connection = connectionsById.get(connectionId);
+    if (!connection) {
+      throw new Error(`Hazard "${hazard.id}" references an unknown connection.`);
+    }
+    hazardsByConnection.get(connectionId).push(hazard);
+    return connection;
+  });
+}
+
 const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
 const OUTPUT_DECREMENT_BOUNDS = { x: 694, y: 258, width: 24, height: 20 };
 const OUTPUT_SLIDER_BOUNDS = { x: 734, y: 258, width: 130, height: 20 };
@@ -536,6 +612,8 @@ let previousPowerFlowActive = false;
 let previousGridWarning = null;
 let audioContext = null;
 let outputAtDragStart = null;
+let needsRender = true;
+let lastDistribution;
 
 function loadBestScore() {
   try {
@@ -617,6 +695,7 @@ function setPeakHourActive(active) {
       consumer.acceptablePowerRange = { ...acceptablePowerRange };
     }
   }
+  totalDemandMW = consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
   if (active) {
     peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
   }
@@ -648,10 +727,12 @@ function transitionGameState(nextState) {
     outputAtDragStart = null;
   }
   gameState = nextState;
+  needsRender = true;
 }
 
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
+let backgroundGradient;
 
 if (!context) {
   throw new Error("This browser does not support the 2D canvas context.");
@@ -669,10 +750,18 @@ function resizeCanvas() {
   canvas.style.width = `${GAME_WIDTH * scale}px`;
   canvas.style.height = `${GAME_HEIGHT * scale}px`;
 
-  const pixelRatio = window.devicePixelRatio || 1;
+  const pixelRatio = getCanvasPixelRatio(scale);
   canvas.width = Math.round(GAME_WIDTH * pixelRatio);
   canvas.height = Math.round(GAME_HEIGHT * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  backgroundGradient = context.createLinearGradient(0, 0, GAME_WIDTH, GAME_HEIGHT);
+  backgroundGradient.addColorStop(0, "#0a1a26");
+  backgroundGradient.addColorStop(1, COLORS.background);
+  needsRender = true;
+}
+
+function getCanvasPixelRatio(scale, devicePixelRatio = window.devicePixelRatio || 1) {
+  return Math.min(scale * devicePixelRatio, MAX_CANVAS_PIXEL_RATIO);
 }
 
 function pointInBounds(x, y, bounds) {
@@ -720,7 +809,7 @@ function getTotalGenerationMW() {
 }
 
 function getTotalDemandMW() {
-  return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
+  return totalDemandMW;
 }
 
 function formatMW(value) {
@@ -741,7 +830,7 @@ function areGeneratorSetpointsOnTarget() {
 }
 
 function getPriorityTargets() {
-  return consumers.filter(consumer => consumer.priorityTarget);
+  return priorityTargets;
 }
 
 function getPriorityTargetStatus(consumer, distribution) {
@@ -770,9 +859,13 @@ function getPriorityTargetStatus(consumer, distribution) {
 }
 
 function getPriorityTargetCount(distribution) {
-  return getPriorityTargets().filter(consumer =>
-    getPriorityTargetStatus(consumer, distribution).inRange
-  ).length;
+  let count = 0;
+  for (const consumer of priorityTargets) {
+    if (getPriorityTargetStatus(consumer, distribution).inRange) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 function arePriorityTargetsInRange(distribution) {
@@ -997,10 +1090,24 @@ function segmentIntersectsBounds(start, end, bounds) {
 }
 
 function connectionIntersectsBounds(connection, bounds) {
-  for (let index = 1; index < connection.points.length; index += 1) {
+  const metrics = connection.pathMetrics;
+  if (bounds.x > metrics.bounds.maximumX
+    || bounds.x + bounds.width < metrics.bounds.minimumX
+    || bounds.y > metrics.bounds.maximumY
+    || bounds.y + bounds.height < metrics.bounds.minimumY) {
+    return false;
+  }
+
+  for (const segment of metrics.segments) {
+    if (bounds.x > segment.maximumX
+      || bounds.x + bounds.width < segment.minimumX
+      || bounds.y > segment.maximumY
+      || bounds.y + bounds.height < segment.minimumY) {
+      continue;
+    }
     if (segmentIntersectsBounds(
-      connection.points[index - 1],
-      connection.points[index],
+      segment.start,
+      segment.end,
       bounds
     )) {
       return true;
@@ -1015,12 +1122,16 @@ function connectionIntersectsObstacle(connection, obstacle) {
 
 function isConnectionBlocked(connection) {
   return connection.blocked
-    || obstacles.some(obstacle => connectionIntersectsObstacle(connection, obstacle));
+    || obstacleBlockedConnectionIds.has(connection.id);
 }
 
 function isConnectionAffectedByHazard(connection) {
-  return hazards.some(hazard => hazard.active
-    && connectionIntersectsBounds(connection, hazard.collisionBounds));
+  for (const hazard of hazardsByConnection.get(connection.id)) {
+    if (hazard.active && connectionIntersectsBounds(connection, hazard.collisionBounds)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function getConnectionCollisionStates() {
@@ -1104,11 +1215,7 @@ function getHazardWarnings(connectionStates) {
       continue;
     }
 
-    for (const connectionId of hazard.warningConnectionIds) {
-      const connection = connections.find(candidate => candidate.id === connectionId);
-      if (!connection) {
-        throw new Error(`Hazard "${hazard.id}" references an unknown connection.`);
-      }
+    for (const connection of hazard.warningConnections) {
       const connectionState = connectionStates.get(connection.id);
       if (connectionState.blocked || connectionState.interfered) {
         continue;
@@ -1167,32 +1274,28 @@ function updateHazards(deltaSeconds) {
   }
 }
 
-function findUnblockedPath(from, to, connectionStates) {
-  const pending = [{ node: from, path: [] }];
-  const visited = new Set([from]);
+function findUnblockedPaths(from, connectionStates) {
+  const paths = new Map([[from, []]]);
+  const pending = [from];
 
-  while (pending.length > 0) {
-    const current = pending.shift();
-    if (current.node === to) {
-      return current.path;
+  for (let index = 0; index < pending.length; index += 1) {
+    const node = pending[index];
+    const outgoingConnections = connectionsByFrom.get(node);
+    if (!outgoingConnections) {
+      continue;
     }
-
-    for (const connection of connections) {
+    for (const connection of outgoingConnections) {
       if (connectionStates.get(connection.id).blocked
-        || connection.from !== current.node
-        || visited.has(connection.to)) {
+        || paths.has(connection.to)) {
         continue;
       }
 
-      visited.add(connection.to);
-      pending.push({
-        node: connection.to,
-        path: [...current.path, connection]
-      });
+      paths.set(connection.to, [...paths.get(node), connection]);
+      pending.push(connection.to);
     }
   }
 
-  return null;
+  return paths;
 }
 
 function calculateDistribution() {
@@ -1201,6 +1304,9 @@ function calculateDistribution() {
     generator,
     remainingMW: getGeneratorOutput(generator)
   }));
+  const pathsBySource = sources.map(source =>
+    findUnblockedPaths(source.generator.id, connectionStates)
+  );
   const deliveryByConsumer = {};
   const flowByConnection = {};
   let totalDeliveredMW = 0;
@@ -1210,9 +1316,9 @@ function calculateDistribution() {
   }
 
   for (const consumer of consumers) {
-    const routes = sources.map(source => ({
+    const routes = sources.map((source, sourceIndex) => ({
       source,
-      path: findUnblockedPath(source.generator.id, consumer.id, connectionStates)
+      path: pathsBySource[sourceIndex].get(consumer.id) || null
     }));
     const hasRoute = routes.some(route => route.path !== null);
     let unservedMW = consumer.demandMW;
@@ -1416,10 +1522,7 @@ function drawPulsingOutline(x, y, width, height, color, pulse, expansion = 0) {
 }
 
 function drawBackground() {
-  const gradient = context.createLinearGradient(0, 0, GAME_WIDTH, GAME_HEIGHT);
-  gradient.addColorStop(0, "#0a1a26");
-  gradient.addColorStop(1, COLORS.background);
-  context.fillStyle = gradient;
+  context.fillStyle = backgroundGradient;
   context.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
 
   context.fillStyle = "rgba(67, 217, 255, 0.025)";
@@ -1452,10 +1555,13 @@ function drawHeader(progress, hazardWarnings, interferedConnections) {
   drawText(`LEVEL ${String(currentLevel).padStart(2, "0")} · ${levelConfiguration.difficulty} | ${progress.step}: ${progress.instruction}`,
     286, 39, 11, progressColor, "500");
 
-  const nextHazardWarning = Array.from(hazardWarnings.values())
-    .sort((first, second) =>
-      first.secondsUntilImpact - second.secondsUntilImpact
-    )[0];
+  let nextHazardWarning = null;
+  for (const warning of hazardWarnings.values()) {
+    if (!nextHazardWarning
+      || warning.secondsUntilImpact < nextHazardWarning.secondsUntilImpact) {
+      nextHazardWarning = warning;
+    }
+  }
   const warningPulse = (Math.sin(animationTime * 8) + 1) / 2;
   if (interferedConnections.length > 0) {
     const affectedRoutes = interferedConnections
@@ -1510,55 +1616,37 @@ function drawGridBackground() {
 
   context.strokeStyle = "rgba(94, 147, 166, 0.10)";
   context.lineWidth = 1;
+  context.beginPath();
   for (let x = 40; x <= 640; x += 24) {
-    context.beginPath();
     context.moveTo(x, 116);
     context.lineTo(x, 446);
-    context.stroke();
   }
   for (let y = 120; y <= 444; y += 24) {
-    context.beginPath();
     context.moveTo(34, y);
     context.lineTo(640, y);
-    context.stroke();
   }
+  context.stroke();
   context.restore();
 }
 
-function getPolylineLength(points) {
-  let length = 0;
-  for (let index = 1; index < points.length; index += 1) {
-    length += Math.hypot(
-      points[index][0] - points[index - 1][0],
-      points[index][1] - points[index - 1][1]
-    );
-  }
-  return length;
-}
-
-function getPointAlongPolyline(points, distance, totalLength) {
-  let traversed = 0;
-  for (let index = 1; index < points.length; index += 1) {
-    const start = points[index - 1];
-    const end = points[index];
-    const segmentLength = Math.hypot(end[0] - start[0], end[1] - start[1]);
-    if (segmentLength > 0 && distance <= traversed + segmentLength) {
-      const progress = (distance - traversed) / segmentLength;
+function getPointAlongPolyline(metrics, distance) {
+  for (const segment of metrics.segments) {
+    if (segment.length > 0 && distance <= segment.startDistance + segment.length) {
+      const progress = (distance - segment.startDistance) / segment.length;
       return {
-        x: start[0] + (end[0] - start[0]) * progress,
-        y: start[1] + (end[1] - start[1]) * progress
+        x: segment.start[0] + (segment.end[0] - segment.start[0]) * progress,
+        y: segment.start[1] + (segment.end[1] - segment.start[1]) * progress
       };
     }
-    traversed += segmentLength;
   }
-  const lastPoint = points[points.length - 1];
-  return totalLength > 0
+  const lastPoint = metrics.points[metrics.points.length - 1];
+  return metrics.length > 0
     ? { x: lastPoint[0], y: lastPoint[1] }
-    : { x: points[0][0], y: points[0][1] };
+    : { x: metrics.points[0][0], y: metrics.points[0][1] };
 }
 
-function drawFlowParticles(points, flowMW, color, interfered) {
-  const pathLength = getPolylineLength(points);
+function drawFlowParticles(metrics, flowMW, color, interfered) {
+  const pathLength = metrics.length;
   if (pathLength === 0) {
     return;
   }
@@ -1567,7 +1655,7 @@ function drawFlowParticles(points, flowMW, color, interfered) {
   for (let index = 0; index < particleCount; index += 1) {
     const distance = (animationTime * 52 + pathLength * index / particleCount)
       % pathLength;
-    const point = getPointAlongPolyline(points, distance, pathLength);
+    const point = getPointAlongPolyline(metrics, distance);
     const pulse = (Math.sin(animationTime * 9 + index * 1.7) + 1) / 2;
     context.globalAlpha = 0.7 + pulse * 0.3;
     context.beginPath();
@@ -1583,12 +1671,12 @@ function drawFlowParticles(points, flowMW, color, interfered) {
   context.restore();
 }
 
-function drawInterruptionSparks(points) {
-  const pathLength = getPolylineLength(points);
+function drawInterruptionSparks(metrics) {
+  const pathLength = metrics.length;
   if (pathLength === 0) {
     return;
   }
-  const center = getPointAlongPolyline(points, pathLength / 2, pathLength);
+  const center = getPointAlongPolyline(metrics, pathLength / 2);
   const pulse = (Math.sin(animationTime * 20 + center.x * 0.04) + 1) / 2;
   if (pulse < 0.2) {
     return;
@@ -1612,7 +1700,7 @@ function drawInterruptionSparks(points) {
 }
 
 function drawPowerLine(points, color, blocked = false, flowMW = 0,
-  interfered = false, warning = false) {
+  interfered = false, warning = false, pathMetrics = null) {
   context.beginPath();
   context.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i += 1) {
@@ -1643,14 +1731,16 @@ function drawPowerLine(points, color, blocked = false, flowMW = 0,
     context.lineWidth = 2;
     context.stroke();
     context.restore();
-    drawFlowParticles(points, flowMW, lineColor, interfered);
+    drawFlowParticles(pathMetrics || getPolylineMetrics(points),
+      flowMW, lineColor, interfered);
   }
 
   if (interfered) {
-    drawInterruptionSparks(points);
+    drawInterruptionSparks(pathMetrics || getPolylineMetrics(points));
   }
 
-  for (const [x, y] of points.slice(1, -1)) {
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const [x, y] = points[index];
     context.beginPath();
     context.arc(x, y, 3, 0, Math.PI * 2);
     context.fillStyle = lineColor;
@@ -1982,7 +2072,8 @@ function drawGridMap(distribution, hazardWarnings) {
       connectionState.blocked,
       distribution.flowByConnection[connection.id],
       connectionState.interfered,
-      hazardWarnings.has(connection.id)
+      hazardWarnings.has(connection.id),
+      connection.pathMetrics
     );
   }
   drawPowerLine([[346, 190], [346, 221]], COLORS.green);
@@ -2316,6 +2407,7 @@ function adjustGeneratorOutput(generator, adjustmentMW) {
 }
 
 function resetLevel(preserveRunMetrics = false) {
+  lastDistribution = undefined;
   setPeakHourActive(false);
   peakCountdownSeconds = PEAK_START_DELAY_SECONDS;
   peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
@@ -2415,14 +2507,12 @@ function handlePointerDown(event) {
       restartLevel();
     }
     event.preventDefault();
-    render();
     return;
   }
 
   if (pointInBounds(point.x, point.y, PAUSE_BUTTON_BOUNDS)) {
     transitionGameState(GAME_STATES.PAUSED);
     event.preventDefault();
-    render();
     return;
   }
 
@@ -2465,7 +2555,6 @@ function handlePointerDown(event) {
   }
 
   event.preventDefault();
-  render();
 }
 
 function handlePointerMove(event) {
@@ -2477,7 +2566,6 @@ function handlePointerMove(event) {
   const selectedGenerator = getSelectedGenerator();
   if (point && selectedGenerator) {
     setGeneratorOutputFromPoint(selectedGenerator, point.x);
-    render();
   }
 }
 
@@ -2524,7 +2612,6 @@ function handleKeyDown(event) {
 
   if (handled) {
     event.preventDefault();
-    render();
   }
 }
 
@@ -2536,6 +2623,7 @@ function update(deltaSeconds) {
         0,
         successEffectSecondsRemaining - deltaSeconds
       );
+      return lastDistribution;
     }
     return;
   }
@@ -2571,16 +2659,16 @@ function update(deltaSeconds) {
       successEffectSecondsRemaining = SUCCESS_EFFECT_SECONDS;
       transitionGameState(GAME_STATES.COMPLETED);
       playLevelCompletionSound();
-      return;
+      return distribution;
     }
   }
 
   if (!imbalanceTimerStarted) {
-    return;
+    return distribution;
   }
   if (balanced) {
     imbalanceSeconds = 0;
-    return;
+    return distribution;
   }
 
   imbalanceSeconds += deltaSeconds;
@@ -2588,6 +2676,7 @@ function update(deltaSeconds) {
     transitionGameState(GAME_STATES.FAILED);
     playLevelFailureSound();
   }
+  return distribution;
 }
 
 function drawStateOverlay() {
@@ -2679,8 +2768,8 @@ function drawStateOverlay() {
   }
 }
 
-function render() {
-  const distribution = calculateDistribution();
+function render(distribution = calculateDistribution()) {
+  lastDistribution = distribution;
   const progress = getLevelProgress(distribution);
   const hazardWarnings = getHazardWarnings(distribution.connectionStates);
   const interferedConnections = connections.filter(connection =>
@@ -2694,18 +2783,36 @@ function render() {
   if (gameState !== GAME_STATES.PLAYING) {
     drawStateOverlay();
   }
+  needsRender = false;
 }
 
 let previousFrameTime;
+let nextRenderTime;
 
 function gameLoop(timestamp) {
+  if (nextRenderTime !== undefined && timestamp + 0.5 < nextRenderTime) {
+    window.requestAnimationFrame(gameLoop);
+    return;
+  }
+
   const deltaSeconds = previousFrameTime === undefined
     ? 0
     : Math.min((timestamp - previousFrameTime) / 1000, MAX_DELTA_SECONDS);
 
   previousFrameTime = timestamp;
-  update(deltaSeconds);
-  render();
+  if (nextRenderTime === undefined) {
+    nextRenderTime = timestamp;
+  }
+  nextRenderTime += TARGET_FRAME_INTERVAL_MS;
+  if (nextRenderTime <= timestamp) {
+    nextRenderTime = timestamp + TARGET_FRAME_INTERVAL_MS;
+  }
+  const distribution = update(deltaSeconds);
+  if (distribution) {
+    render(distribution);
+  } else if (needsRender) {
+    render(lastDistribution);
+  }
   window.requestAnimationFrame(gameLoop);
 }
 
