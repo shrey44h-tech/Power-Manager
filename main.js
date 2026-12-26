@@ -15,15 +15,76 @@ const COLORS = {
   amber: "#ffca69"
 };
 
+function createGameObject(type, x, y, width, height, properties = {}) {
+  const hitboxInset = 4;
+  return {
+    type,
+    x,
+    y,
+    width,
+    height,
+    collisionBounds: {
+      x: x + hitboxInset,
+      y: y + hitboxInset,
+      width: width - hitboxInset * 2,
+      height: height - hitboxInset * 2
+    },
+    ...properties
+  };
+}
+
 const generators = [
-  { name: "RIVER HYDRO", type: "GENERATOR 01", output: "50 MW", x: 112, y: 174, color: COLORS.cyan },
-  { name: "SOLAR ARRAY", type: "GENERATOR 02", output: "35 MW", x: 112, y: 336, color: COLORS.amber }
+  createGameObject("generator", 44, 144, 136, 60, {
+    name: "RIVER HYDRO",
+    label: "GENERATOR 01",
+    output: "50 MW",
+    color: COLORS.cyan
+  }),
+  createGameObject("generator", 44, 306, 136, 60, {
+    name: "SOLAR ARRAY",
+    label: "GENERATOR 02",
+    output: "35 MW",
+    color: COLORS.amber
+  })
+];
+
+const storage = createGameObject("storage", 306, 132, 80, 58, {
+  name: "BATTERY BANK",
+  capacity: "12 MWh"
+});
+
+const distributionHub = createGameObject("distribution", 310, 221, 72, 68, {
+  name: "CITY HUB"
+});
+
+const powerLines = [
+  { points: [[180, 174], [230, 174], [230, 255], [310, 255]], color: COLORS.cyan },
+  { points: [[180, 336], [230, 336], [230, 255]], color: COLORS.amber },
+  { points: [[346, 190], [346, 221]], color: COLORS.green },
+  { points: [[382, 255], [430, 255], [430, 160], [500, 160]], color: COLORS.cyan },
+  { points: [[430, 255], [500, 258]], color: COLORS.cyan },
+  { points: [[430, 255], [430, 356], [500, 356]], color: COLORS.cyan }
 ];
 
 const consumers = [
-  { name: "NORTH DISTRICT", kind: "RESIDENTIAL", load: "24 MW", level: 0.68, y: 160 },
-  { name: "EAST WORKS", kind: "INDUSTRIAL", load: "31 MW", level: 0.84, y: 258 },
-  { name: "SOUTH QUARTER", kind: "COMMERCIAL", load: "15 MW", level: 0.52, y: 356 }
+  createGameObject("consumer", 500, 132, 140, 56, {
+    name: "NORTH DISTRICT",
+    kind: "RESIDENTIAL",
+    load: "24 MW",
+    level: 0.68
+  }),
+  createGameObject("consumer", 500, 230, 140, 56, {
+    name: "EAST WORKS",
+    kind: "INDUSTRIAL",
+    load: "31 MW",
+    level: 0.84
+  }),
+  createGameObject("consumer", 500, 328, 140, 56, {
+    name: "SOUTH QUARTER",
+    kind: "COMMERCIAL",
+    load: "15 MW",
+    level: 0.52
+  })
 ];
 
 const canvas = document.querySelector("#game-canvas");
@@ -157,60 +218,84 @@ function drawPowerLine(points, color) {
 }
 
 function drawGenerator(generator) {
-  const x = generator.x - 68;
-  const y = generator.y - 30;
-  drawPanel(x, y, 136, 60, COLORS.panelRaised);
+  const { x, y, width, height } = generator;
+  const centerY = y + height / 2;
+  drawPanel(x, y, width, height, COLORS.panelRaised);
 
   context.beginPath();
-  context.arc(x + 22, generator.y, 12, 0, Math.PI * 2);
-  context.fillStyle = "rgba(67, 217, 255, 0.12)";
+  context.arc(x + 22, centerY, 12, 0, Math.PI * 2);
+  context.fillStyle = generator.color === COLORS.amber
+    ? "rgba(255, 202, 105, 0.12)"
+    : "rgba(67, 217, 255, 0.12)";
   context.fill();
   context.strokeStyle = generator.color;
   context.lineWidth = 1.5;
   context.stroke();
 
   context.beginPath();
-  context.moveTo(x + 24, generator.y - 8);
-  context.lineTo(x + 18, generator.y + 1);
-  context.lineTo(x + 23, generator.y + 1);
-  context.lineTo(x + 20, generator.y + 8);
-  context.lineTo(x + 27, generator.y - 1);
-  context.lineTo(x + 22, generator.y - 1);
+  context.moveTo(x + 24, centerY - 8);
+  context.lineTo(x + 18, centerY + 1);
+  context.lineTo(x + 23, centerY + 1);
+  context.lineTo(x + 20, centerY + 8);
+  context.lineTo(x + 27, centerY - 1);
+  context.lineTo(x + 22, centerY - 1);
   context.closePath();
   context.fillStyle = generator.color;
   context.fill();
 
-  drawText(generator.type, x + 42, y + 15, 8, COLORS.muted, "600");
+  drawText(generator.label, x + 42, y + 15, 8, COLORS.muted, "600");
   drawText(generator.name, x + 42, y + 31, 10, COLORS.text, "700");
   drawText(generator.output, x + 42, y + 47, 10, generator.color, "600");
 }
 
-function drawSubstation() {
-  drawPanel(310, 221, 72, 68, "#14313e");
+function drawStorageSprite(object) {
+  const { x, y, width } = object;
+  drawPanel(x, y, width, object.height, "#112b30");
+  context.fillStyle = "rgba(85, 230, 173, 0.12)";
+  context.strokeStyle = COLORS.green;
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.roundRect(x + 18, y + 10, 38, 24, 4);
+  context.fill();
+  context.stroke();
+  context.fillRect(x + 56, y + 17, 4, 10);
+
+  for (let index = 0; index < 3; index += 1) {
+    context.fillStyle = index < 2 ? COLORS.green : "#31524f";
+    context.fillRect(x + 23 + index * 9, y + 17, 5, 10);
+  }
+
+  drawText(object.name, x + width / 2, y + 42, 8, COLORS.text, "700", "center");
+  drawText(object.capacity, x + width / 2, y + 52, 7, COLORS.green, "600", "center");
+}
+
+function drawDistributionSprite(object) {
+  const { x, y, width } = object;
+  drawPanel(x, y, width, object.height, "#14313e");
   context.strokeStyle = COLORS.cyan;
   context.lineWidth = 1.5;
-  context.strokeRect(324, 235, 44, 32);
+  context.strokeRect(x + 14, y + 14, width - 28, 32);
   context.beginPath();
-  context.moveTo(331, 251);
-  context.lineTo(340, 242);
-  context.lineTo(350, 260);
-  context.lineTo(360, 248);
+  context.moveTo(x + 21, y + 30);
+  context.lineTo(x + 30, y + 21);
+  context.lineTo(x + 40, y + 39);
+  context.lineTo(x + 50, y + 27);
   context.stroke();
-  drawText("HUB", 346, 279, 8, COLORS.cyan, "700", "center");
+  drawText(object.name, x + width / 2, y + 58, 8, COLORS.cyan, "700", "center");
 }
 
 function drawConsumer(consumer) {
-  const x = 500;
-  const y = consumer.y - 28;
-  drawPanel(x, y, 140, 56, "#10222e");
+  const { x, y, width, height } = consumer;
+  const centerY = y + height / 2;
+  drawPanel(x, y, width, height, "#10222e");
 
   context.beginPath();
-  context.arc(x + 13, consumer.y, 4, 0, Math.PI * 2);
+  context.arc(x + 13, centerY, 4, 0, Math.PI * 2);
   context.fillStyle = COLORS.green;
   context.fill();
   drawText(consumer.name, x + 25, y + 17, 9, COLORS.text, "700");
   drawText(consumer.kind, x + 12, y + 39, 8, COLORS.muted, "500");
-  drawText(consumer.load, x + 128, y + 39, 9, COLORS.cyan, "600", "right");
+  drawText(consumer.load, x + width - 12, y + 39, 9, COLORS.cyan, "600", "right");
 }
 
 function drawGridMap() {
@@ -219,16 +304,15 @@ function drawGridMap() {
   drawText("2 GENERATORS  /  3 ZONES", 632, 103, 8, COLORS.muted, "600", "right");
   drawGridBackground();
 
-  drawPowerLine([[180, 174], [230, 174], [230, 255], [310, 255]], COLORS.cyan);
-  drawPowerLine([[180, 336], [230, 336], [230, 255]], COLORS.amber);
-  drawPowerLine([[382, 255], [430, 255], [430, 160], [500, 160]], COLORS.cyan);
-  drawPowerLine([[430, 255], [500, 258]], COLORS.cyan);
-  drawPowerLine([[430, 255], [430, 356], [500, 356]], COLORS.cyan);
+  for (const line of powerLines) {
+    drawPowerLine(line.points, line.color);
+  }
 
   for (const generator of generators) {
     drawGenerator(generator);
   }
-  drawSubstation();
+  drawStorageSprite(storage);
+  drawDistributionSprite(distributionHub);
   for (const consumer of consumers) {
     drawConsumer(consumer);
   }
