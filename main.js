@@ -492,6 +492,8 @@ let precisionBonusAwarded = false;
 let precisionBonusCount = 0;
 let balanceCompletions = 0;
 let animationTime = 0;
+let previousPowerFlowActive = false;
+let previousGridWarning = null;
 let audioContext = null;
 let outputAtDragStart = null;
 
@@ -756,14 +758,14 @@ function updatePerformance(deltaSeconds, distribution) {
   }
 }
 
-function playFeedbackTone(frequency, duration) {
-  const now = audioContext.currentTime;
+function playFeedbackTone(frequency, duration, type = "sine", offset = 0, volume = 0.045) {
+  const now = audioContext.currentTime + offset;
   const oscillator = audioContext.createOscillator();
   const gain = audioContext.createGain();
-  oscillator.type = "sine";
+  oscillator.type = type;
   oscillator.frequency.setValueAtTime(frequency, now);
   gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(0.045, now + 0.015);
+  gain.gain.exponentialRampToValueAtTime(volume, now + 0.015);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
   oscillator.connect(gain);
   gain.connect(audioContext.destination);
@@ -771,7 +773,7 @@ function playFeedbackTone(frequency, duration) {
   oscillator.stop(now + duration);
 }
 
-function playFeedbackSound(frequency, duration = 0.14) {
+function playFeedbackSequence(notes) {
   const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
   if (!AudioContextConstructor) {
     return;
@@ -781,17 +783,119 @@ function playFeedbackSound(frequency, duration = 0.14) {
     if (!audioContext) {
       audioContext = new AudioContextConstructor();
     }
+    const playNotes = () => {
+      for (const note of notes) {
+        playFeedbackTone(
+          note.frequency,
+          note.duration,
+          note.type,
+          note.offset,
+          note.volume
+        );
+      }
+    };
     if (audioContext.state === "suspended") {
       audioContext.resume()
-        .then(() => playFeedbackTone(frequency, duration))
+        .then(playNotes)
         .catch(error => console.error("Unable to resume game audio.", error));
       return;
     }
 
-    playFeedbackTone(frequency, duration);
+    playNotes();
   } catch (error) {
     console.error("Unable to play game audio feedback.", error);
   }
+}
+
+function playFeedbackSound(frequency, duration = 0.14) {
+  playFeedbackSequence([{ frequency, duration }]);
+}
+
+function playGeneratorActivationSound(active) {
+  playFeedbackSequence(active
+    ? [
+      { frequency: 440, duration: 0.09, type: "triangle", volume: 0.035 },
+      { frequency: 680, duration: 0.16, offset: 0.08, volume: 0.04 }
+    ]
+    : [
+      { frequency: 390, duration: 0.09, type: "triangle", volume: 0.035 },
+      { frequency: 250, duration: 0.18, offset: 0.08, volume: 0.04 }
+    ]);
+}
+
+function playDistributionSound(energized, startOffset = 0) {
+  playFeedbackSequence(energized
+    ? [
+      {
+        frequency: 560,
+        duration: 0.07,
+        type: "triangle",
+        offset: startOffset,
+        volume: 0.025
+      },
+      {
+        frequency: 820,
+        duration: 0.13,
+        offset: startOffset + 0.07,
+        volume: 0.025
+      }
+    ]
+    : [
+      {
+        frequency: 420,
+        duration: 0.08,
+        type: "triangle",
+        offset: startOffset,
+        volume: 0.025
+      },
+      {
+        frequency: 310,
+        duration: 0.12,
+        offset: startOffset + 0.08,
+        volume: 0.025
+      }
+    ]);
+}
+
+function playGridWarningSound(status) {
+  const notes = status === "OVERLOADED"
+    ? [
+      {
+        frequency: 720,
+        duration: 0.1,
+        type: "triangle",
+        offset: 0.25,
+        volume: 0.025
+      },
+      { frequency: 520, duration: 0.14, offset: 0.38, volume: 0.025 }
+    ]
+    : [
+      {
+        frequency: 410,
+        duration: 0.12,
+        type: "triangle",
+        offset: 0.25,
+        volume: 0.025
+      },
+      { frequency: 330, duration: 0.15, offset: 0.39, volume: 0.025 }
+    ];
+  playFeedbackSequence(notes);
+}
+
+function playLevelCompletionSound() {
+  playFeedbackSequence([
+    { frequency: 660, duration: 0.1, type: "triangle", volume: 0.04 },
+    { frequency: 820, duration: 0.12, offset: 0.11, volume: 0.04 },
+    { frequency: 1040, duration: 0.24, offset: 0.24, volume: 0.045 }
+  ]);
+}
+
+function playLevelFailureSound() {
+  playFeedbackSequence([
+    { frequency: 360, duration: 0.15, type: "triangle", volume: 0.04 },
+    { frequency: 260, duration: 0.18, offset: 0.15, volume: 0.04 },
+    { frequency: 180, duration: 0.28, offset: 0.33, volume: 0.045 }
+  ]);
 }
 
 function segmentIntersectsBounds(start, end, bounds) {
@@ -1109,6 +1213,28 @@ function getGridStatus(distribution) {
     return { label: "SETPOINT MISMATCH", color: COLORS.amber, balanceMW };
   }
   return { label: "BALANCED", color: COLORS.green, balanceMW };
+}
+
+function updateGridWarningAudio(distribution) {
+  const status = gameState === GAME_STATES.PLAYING && imbalanceTimerStarted
+    ? getGridStatus(distribution).label
+    : null;
+  const warning = status === "UNDERPOWERED" || status === "OVERLOADED"
+    ? status
+    : null;
+  if (warning && warning !== previousGridWarning) {
+    playGridWarningSound(warning);
+  }
+  previousGridWarning = warning;
+}
+
+function updateDistributionAudio(distribution) {
+  const powerFlowActive = Object.values(distribution.flowByConnection)
+    .some(flowMW => flowMW > 0);
+  if (powerFlowActive && !previousPowerFlowActive) {
+    playDistributionSound(true, 0.58);
+  }
+  previousPowerFlowActive = powerFlowActive;
 }
 
 function getLevelProgress(distribution) {
@@ -1974,21 +2100,23 @@ function drawStatusBar(distribution) {
   const generationShortfallMW = Math.max(0, getTotalDemandMW() - getTotalGenerationMW());
   const unservedMW = Math.max(0, getTotalDemandMW() - distribution.totalDeliveredMW);
   const balanceFeedback = gridStatus.label === "OVERLOADED"
-    ? `EXCESS ${gridStatus.balanceMW} MW`
+    ? `OVERLOAD: EXCESS ${formatMW(gridStatus.balanceMW)} MW`
     : gridStatus.label === "UNDERPOWERED"
       ? unservedMW > generationShortfallMW
-        ? `UNSERVED ${formatMW(unservedMW)} MW`
-        : `SHORT ${generationShortfallMW} MW`
+        ? `SHORTAGE: UNSERVED ${formatMW(unservedMW)} MW`
+        : `SHORTAGE: ${formatMW(generationShortfallMW)} MW`
       : gridStatus.label === "SETPOINT MISMATCH"
         ? `SETPOINTS ${getGeneratorSetpointCount()}/${generators.length}`
         : "GENERATION ON TARGET";
+  const powerWarning = imbalanceTimerStarted
+    && (gridStatus.label === "UNDERPOWERED" || gridStatus.label === "OVERLOADED");
   const penaltyActive = gameState === GAME_STATES.PLAYING
     && imbalanceTimerStarted
     && imbalanceSeconds > 0;
   const statusMessage = gameState === GAME_STATES.PAUSED
     ? "PAUSED"
     : penaltyActive
-      ? `PENALTY IN ${Math.ceil(IMBALANCE_FAILURE_SECONDS - imbalanceSeconds)}s`
+      ? `${balanceFeedback} · PENALTY IN ${Math.ceil(IMBALANCE_FAILURE_SECONDS - imbalanceSeconds)}s`
       : balanceFeedback;
   const peakTimerMessage = gameState === GAME_STATES.PAUSED
     ? "PEAK PAUSED"
@@ -2014,7 +2142,12 @@ function drawStatusBar(distribution) {
     ? `+${gridStatus.balanceMW} MW`
     : `${gridStatus.balanceMW} MW`;
   drawPanel(24, 470, 912, 50, "#0c1a24");
-  drawText("GRID STATUS", 42, 487, 9, COLORS.muted, "600");
+  if (powerWarning) {
+    const warningPulse = (Math.sin(animationTime * 8) + 1) / 2;
+    drawPulsingOutline(24, 470, 150, 50, gridStatus.color, warningPulse, 1);
+  }
+  drawText(powerWarning ? "POWER WARNING" : "GRID STATUS",
+    42, 487, 9, powerWarning ? gridStatus.color : COLORS.muted, "600");
   drawText(gridStatus.label, 42, 505, 12, gridStatus.color, "700");
 
   context.strokeStyle = COLORS.border;
@@ -2035,7 +2168,8 @@ function drawStatusBar(distribution) {
   drawText(`${getTotalDemandMW()} MW`, 628, 505, 12, COLORS.text, "700");
   drawText(peakTimerMessage, 916, 487, 8, peakTimerColor, "600", "right");
   drawText(statusMessage, 916, 505, 8,
-    penaltyActive ? COLORS.red : gridStatus.color, "600", "right");
+    powerWarning ? gridStatus.color : penaltyActive ? COLORS.red : gridStatus.color,
+    "600", "right");
 }
 
 function getCanvasPoint(event) {
@@ -2152,6 +2286,8 @@ function resetLevel() {
   precisionBonusCount = 0;
   balanceCompletions = 0;
   animationTime = 0;
+  previousPowerFlowActive = false;
+  previousGridWarning = null;
   successEffectSecondsRemaining = 0;
   outputAtDragStart = null;
   transitionGameState(GAME_STATES.START);
@@ -2212,7 +2348,7 @@ function handlePointerDown(event) {
     selectedGenerator.activationAnimationColor = selectedGenerator.active
       ? COLORS.green
       : COLORS.amber;
-    playFeedbackSound(selectedGenerator.active ? 620 : 280);
+    playGeneratorActivationSound(selectedGenerator.active);
     if (selectedGenerator.active) {
       imbalanceTimerStarted = true;
     }
@@ -2237,7 +2373,7 @@ function handlePointerDown(event) {
       const clickedConnection = getConnectionAtPoint(point);
       if (clickedConnection) {
         clickedConnection.blocked = !clickedConnection.blocked;
-        playFeedbackSound(clickedConnection.blocked ? 280 : 480, 0.12);
+        playDistributionSound(!clickedConnection.blocked);
       }
       selectedGeneratorId = null;
     }
@@ -2330,6 +2466,8 @@ function update(deltaSeconds) {
     distribution = calculateDistribution();
   }
   const balanced = isGridBalanced(distribution);
+  updateDistributionAudio(distribution);
+  updateGridWarningAudio(distribution);
 
   if (peakHourActive && balanced && !peakStartedThisFrame) {
     const remainingBalanceSeconds = peakBalanceSecondsRemaining - deltaSeconds;
@@ -2342,7 +2480,7 @@ function update(deltaSeconds) {
       awardPoints(BALANCED_LEVEL_POINTS);
       successEffectSecondsRemaining = SUCCESS_EFFECT_SECONDS;
       transitionGameState(GAME_STATES.COMPLETED);
-      playFeedbackSound(880, 0.32);
+      playLevelCompletionSound();
       return;
     }
   }
@@ -2358,7 +2496,7 @@ function update(deltaSeconds) {
   imbalanceSeconds += deltaSeconds;
   if (imbalanceSeconds >= IMBALANCE_FAILURE_SECONDS) {
     transitionGameState(GAME_STATES.FAILED);
-    playFeedbackSound(190, 0.38);
+    playLevelFailureSound();
   }
 }
 

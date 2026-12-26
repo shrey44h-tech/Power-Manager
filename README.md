@@ -24,9 +24,11 @@ Active generators show a rotating energy ring, and activation pulses the
 generator. Live routes carry moving electricity particles; target indicators
 pulse with their status, hazard warnings pulse before interference, and
 interfered routes crackle with sparks. A brief expanding green pulse celebrates
-successful peak balancing. Short Web Audio tones confirm generator and route
-controls, output changes, and level outcomes; sound begins on the first
-supported user action.
+successful peak balancing. Generator activation and shutdown have distinct
+two-note sounds; route changes and the start of power flow have distribution
+chimes. Shortage and overload warnings pulse in the HUD and sound once when
+each warning state begins. Separate musical cues play on level completion and
+failure. Sound begins on the first supported user action.
 The status bar tracks total generated power and net generation-demand balance.
 Generator cards show RUN, IDLE, or OFF at a glance; the selected generator's
 controls panel displays its full operating status.
