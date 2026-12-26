@@ -9,6 +9,11 @@ adjusts its rendering resolution for high-density displays.
 
 The animation loop in `main.js` uses `requestAnimationFrame` and passes a
 delta-time value to `update()` for game state logic.
+The game opens in its start state; click **Start Level** or press Enter/Space to play.
+During play, click **Pause** or press P/Escape to pause. Pausing freezes hazards,
+generator animations, and the imbalance timer without resetting generator
+outputs, demand, or level progress. Resume to continue; completed and failed
+states offer a level restart.
 Grid sprites are positioned as fixed-size game objects; each has a 4 px inset
 rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 

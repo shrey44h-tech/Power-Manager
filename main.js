@@ -10,6 +10,24 @@ const HAZARD_TRANSFER_EFFICIENCY = 0.92;
 const COLLISION_VALIDATION_STEP_SECONDS = 0.05;
 const GENERATOR_PULSE_SECONDS = 0.65;
 const OUTPUT_STEP_MW = 1;
+const GAME_STATES = Object.freeze({
+  START: "start",
+  PLAYING: "playing",
+  PAUSED: "paused",
+  COMPLETED: "completed",
+  FAILED: "failed"
+});
+const GAME_STATE_TRANSITIONS = {
+  [GAME_STATES.START]: [GAME_STATES.PLAYING],
+  [GAME_STATES.PLAYING]: [
+    GAME_STATES.PAUSED,
+    GAME_STATES.COMPLETED,
+    GAME_STATES.FAILED
+  ],
+  [GAME_STATES.PAUSED]: [GAME_STATES.PLAYING, GAME_STATES.START],
+  [GAME_STATES.COMPLETED]: [GAME_STATES.START],
+  [GAME_STATES.FAILED]: [GAME_STATES.START]
+};
 const COLORS = {
   background: "#07131d",
   panel: "#0d1d29",
@@ -432,15 +450,33 @@ const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
 const OUTPUT_DECREMENT_BOUNDS = { x: 694, y: 258, width: 24, height: 20 };
 const OUTPUT_SLIDER_BOUNDS = { x: 734, y: 258, width: 130, height: 20 };
 const OUTPUT_INCREMENT_BOUNDS = { x: 880, y: 258, width: 24, height: 20 };
-const RETRY_BUTTON_BOUNDS = { x: 370, y: 320, width: 220, height: 46 };
+const PAUSE_BUTTON_BOUNDS = { x: 747, y: 22, width: 58, height: 32 };
+const PRIMARY_OVERLAY_BUTTON_BOUNDS = { x: 370, y: 320, width: 220, height: 46 };
+const SECONDARY_OVERLAY_BUTTON_BOUNDS = { x: 370, y: 374, width: 220, height: 38 };
 let selectedGeneratorId = null;
 let draggingOutputSlider = false;
-let levelStarted = false;
+let currentLevel = 1;
+let gameState = GAME_STATES.START;
+let imbalanceTimerStarted = false;
 let imbalanceSeconds = 0;
-let levelOutcome = null;
 let animationTime = 0;
 let audioContext = null;
 let outputAtDragStart = null;
+
+function transitionGameState(nextState) {
+  if (nextState === gameState) {
+    return;
+  }
+  const allowedTransitions = GAME_STATE_TRANSITIONS[gameState];
+  if (!allowedTransitions || !allowedTransitions.includes(nextState)) {
+    throw new Error(`Invalid game-state transition: ${gameState} -> ${nextState}.`);
+  }
+  if (nextState === GAME_STATES.PAUSED) {
+    draggingOutputSlider = false;
+    outputAtDragStart = null;
+  }
+  gameState = nextState;
+}
 
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
@@ -1039,8 +1075,10 @@ function drawHeader(progress, hazardWarnings, interferedConnections) {
 
   drawText("GRID / 01", 64, 28, 10, COLORS.cyan, "700");
   drawText("POWER CONTROL", 64, 49, 19, COLORS.text, "700");
-  const progressColor = progress.step === "LEVEL COMPLETE" ? COLORS.green : COLORS.muted;
-  drawText(`LEVEL 01 | ${progress.step}: ${progress.instruction}`,
+  const progressColor = gameState === GAME_STATES.COMPLETED
+    ? COLORS.green
+    : COLORS.muted;
+  drawText(`LEVEL ${String(currentLevel).padStart(2, "0")} | ${progress.step}: ${progress.instruction}`,
     286, 39, 11, progressColor, "500");
 
   const nextHazardWarning = Array.from(hazardWarnings.values())
@@ -1080,6 +1118,14 @@ function drawHeader(progress, hazardWarnings, interferedConnections) {
   context.fillStyle = gridColor;
   context.fill();
   drawText(gridOnline ? "GRID ONLINE" : "GRID OFFLINE", 846, 38, 9, gridColor, "700");
+
+  if (gameState === GAME_STATES.PLAYING) {
+    drawPanel(PAUSE_BUTTON_BOUNDS.x, PAUSE_BUTTON_BOUNDS.y,
+      PAUSE_BUTTON_BOUNDS.width, PAUSE_BUTTON_BOUNDS.height, "#142b36");
+    drawText("PAUSE", PAUSE_BUTTON_BOUNDS.x + PAUSE_BUTTON_BOUNDS.width / 2,
+      PAUSE_BUTTON_BOUNDS.y + PAUSE_BUTTON_BOUNDS.height / 2,
+      8, COLORS.text, "700", "center");
+  }
 }
 
 function drawGridBackground() {
@@ -1603,10 +1649,14 @@ function drawStatusBar(distribution) {
       : gridStatus.label === "SETPOINT MISMATCH"
         ? `SETPOINTS ${getGeneratorSetpointCount()}/${generators.length}`
         : "GENERATION ON TARGET";
-  const penaltyActive = levelStarted && imbalanceSeconds > 0;
-  const statusMessage = penaltyActive
-    ? `PENALTY IN ${Math.ceil(IMBALANCE_FAILURE_SECONDS - imbalanceSeconds)}s`
-    : balanceFeedback;
+  const penaltyActive = gameState === GAME_STATES.PLAYING
+    && imbalanceTimerStarted
+    && imbalanceSeconds > 0;
+  const statusMessage = gameState === GAME_STATES.PAUSED
+    ? "PAUSED"
+    : penaltyActive
+      ? `PENALTY IN ${Math.ceil(IMBALANCE_FAILURE_SECONDS - imbalanceSeconds)}s`
+      : balanceFeedback;
   const balanceText = gridStatus.balanceMW > 0
     ? `+${gridStatus.balanceMW} MW`
     : `${gridStatus.balanceMW} MW`;
@@ -1735,10 +1785,22 @@ function resetLevel() {
 
   selectedGeneratorId = null;
   draggingOutputSlider = false;
-  levelStarted = false;
+  imbalanceTimerStarted = false;
   imbalanceSeconds = 0;
-  levelOutcome = null;
+  animationTime = 0;
   outputAtDragStart = null;
+  transitionGameState(GAME_STATES.START);
+}
+
+function startLevel() {
+  transitionGameState(GAME_STATES.PLAYING);
+  playFeedbackSound(620);
+}
+
+function restartLevel() {
+  resetLevel();
+  transitionGameState(GAME_STATES.PLAYING);
+  playFeedbackSound(620);
 }
 
 function handlePointerDown(event) {
@@ -1751,10 +1813,28 @@ function handlePointerDown(event) {
     return;
   }
 
-  if (levelOutcome) {
-    if (pointInBounds(point.x, point.y, RETRY_BUTTON_BOUNDS)) {
-      resetLevel();
+  if (gameState !== GAME_STATES.PLAYING) {
+    if (gameState === GAME_STATES.START
+      && pointInBounds(point.x, point.y, PRIMARY_OVERLAY_BUTTON_BOUNDS)) {
+      startLevel();
+    } else if (gameState === GAME_STATES.PAUSED) {
+      if (pointInBounds(point.x, point.y, PRIMARY_OVERLAY_BUTTON_BOUNDS)) {
+        transitionGameState(GAME_STATES.PLAYING);
+      } else if (pointInBounds(point.x, point.y, SECONDARY_OVERLAY_BUTTON_BOUNDS)) {
+        restartLevel();
+      }
+    } else if ((gameState === GAME_STATES.COMPLETED
+      || gameState === GAME_STATES.FAILED)
+      && pointInBounds(point.x, point.y, PRIMARY_OVERLAY_BUTTON_BOUNDS)) {
+      restartLevel();
     }
+    event.preventDefault();
+    render();
+    return;
+  }
+
+  if (pointInBounds(point.x, point.y, PAUSE_BUTTON_BOUNDS)) {
+    transitionGameState(GAME_STATES.PAUSED);
     event.preventDefault();
     render();
     return;
@@ -1769,7 +1849,7 @@ function handlePointerDown(event) {
       : COLORS.amber;
     playFeedbackSound(selectedGenerator.active ? 620 : 280);
     if (selectedGenerator.active) {
-      levelStarted = true;
+      imbalanceTimerStarted = true;
     }
   } else if (selectedGenerator
     && pointInBounds(point.x, point.y, OUTPUT_DECREMENT_BOUNDS)) {
@@ -1803,7 +1883,7 @@ function handlePointerDown(event) {
 }
 
 function handlePointerMove(event) {
-  if (levelOutcome || !draggingOutputSlider) {
+  if (gameState !== GAME_STATES.PLAYING || !draggingOutputSlider) {
     return;
   }
 
@@ -1817,7 +1897,7 @@ function handlePointerMove(event) {
 
 function stopDraggingOutput() {
   const selectedGenerator = getSelectedGenerator();
-  if (!levelOutcome
+  if (gameState === GAME_STATES.PLAYING
     && draggingOutputSlider
     && selectedGenerator
     && outputAtDragStart !== selectedGenerator.outputMW) {
@@ -1827,7 +1907,41 @@ function stopDraggingOutput() {
   outputAtDragStart = null;
 }
 
+function handleKeyDown(event) {
+  if (event.repeat) {
+    return;
+  }
+
+  const key = event.key.toLowerCase();
+  const activationKey = key === "enter" || key === " ";
+  let handled = true;
+  if ((key === "p" || key === "escape") && gameState === GAME_STATES.PLAYING) {
+    transitionGameState(GAME_STATES.PAUSED);
+  } else if ((key === "p" || key === "escape")
+    && gameState === GAME_STATES.PAUSED) {
+    transitionGameState(GAME_STATES.PLAYING);
+  } else if (activationKey && gameState === GAME_STATES.START) {
+    startLevel();
+  } else if (activationKey && gameState === GAME_STATES.PAUSED) {
+    transitionGameState(GAME_STATES.PLAYING);
+  } else if (activationKey
+    && (gameState === GAME_STATES.COMPLETED || gameState === GAME_STATES.FAILED)) {
+    restartLevel();
+  } else {
+    handled = false;
+  }
+
+  if (handled) {
+    event.preventDefault();
+    render();
+  }
+}
+
 function update(deltaSeconds) {
+  if (gameState !== GAME_STATES.PLAYING) {
+    return;
+  }
+
   animationTime += deltaSeconds;
   for (const generator of generators) {
     generator.activationAnimationSeconds = Math.max(
@@ -1836,13 +1950,9 @@ function update(deltaSeconds) {
     );
   }
 
-  if (levelOutcome) {
-    return;
-  }
-
   updateHazards(deltaSeconds);
 
-  if (!levelStarted) {
+  if (!imbalanceTimerStarted) {
     return;
   }
 
@@ -1854,45 +1964,74 @@ function update(deltaSeconds) {
     && areGeneratorSetpointsOnTarget();
   if (balanced) {
     imbalanceSeconds = 0;
-    levelOutcome = "complete";
+    transitionGameState(GAME_STATES.COMPLETED);
     playFeedbackSound(880, 0.32);
     return;
   }
 
   imbalanceSeconds += deltaSeconds;
   if (imbalanceSeconds >= IMBALANCE_FAILURE_SECONDS) {
-    levelOutcome = "failed";
+    transitionGameState(GAME_STATES.FAILED);
     playFeedbackSound(190, 0.38);
   }
 }
 
-function drawLevelOutcome() {
-  const completed = levelOutcome === "complete";
-  const accent = completed ? COLORS.green : COLORS.red;
-  context.fillStyle = "rgba(3, 10, 15, 0.78)";
-  context.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-  drawPanel(270, 151, 420, 238, COLORS.panel);
-  drawText(completed ? "LEVEL COMPLETE" : "POWER SHORTAGE",
-    GAME_WIDTH / 2, 204, 20, accent, "700", "center");
+function drawStateOverlay() {
+  let title;
+  let firstMessage;
+  let secondMessage;
+  let primaryLabel;
+  let accent = COLORS.cyan;
+  const showSecondaryButton = gameState === GAME_STATES.PAUSED;
 
-  if (completed) {
-    drawText("BOTH TARGETS WITHIN RANGE",
-      GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
-    drawText(`ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW`,
-      GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
+  if (gameState === GAME_STATES.START) {
+    title = `LEVEL ${String(currentLevel).padStart(2, "0")}`;
+    firstMessage = "ACTIVATE BOTH GENERATORS";
+    secondMessage = "BALANCE ALL LOADS AND PRIORITY TARGETS";
+    primaryLabel = "START LEVEL";
+  } else if (gameState === GAME_STATES.PAUSED) {
+    title = "PAUSED";
+    firstMessage = "GENERATION AND HAZARDS ARE PAUSED";
+    secondMessage = "YOUR LEVEL PROGRESS IS PRESERVED";
+    primaryLabel = "RESUME";
+    accent = COLORS.amber;
+  } else if (gameState === GAME_STATES.COMPLETED) {
+    title = "LEVEL COMPLETE";
+    firstMessage = "BOTH TARGETS WITHIN RANGE";
+    secondMessage = `ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW`;
+    primaryLabel = "RESTART LEVEL";
+    accent = COLORS.green;
   } else {
-    drawText(`GRID IMBALANCE FOR ${IMBALANCE_FAILURE_SECONDS} SECONDS`,
-      GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
-    drawText("CORRECT GENERATION AND TRY AGAIN",
-      GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
+    title = "GRID IMBALANCE";
+    firstMessage = `IMBALANCE PERSISTED FOR ${IMBALANCE_FAILURE_SECONDS} SECONDS`;
+    secondMessage = "CORRECT GENERATION AND TRY AGAIN";
+    primaryLabel = "RETRY LEVEL";
+    accent = COLORS.red;
   }
 
-  drawPanel(RETRY_BUTTON_BOUNDS.x, RETRY_BUTTON_BOUNDS.y,
-    RETRY_BUTTON_BOUNDS.width, RETRY_BUTTON_BOUNDS.height,
-    completed ? "#10332a" : "#38212a");
-  drawText("RETRY LEVEL", GAME_WIDTH / 2,
-    RETRY_BUTTON_BOUNDS.y + RETRY_BUTTON_BOUNDS.height / 2,
+  context.fillStyle = "rgba(3, 10, 15, 0.78)";
+  context.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+  drawPanel(270, 135, 420, 300, COLORS.panel);
+  drawText(title,
+    GAME_WIDTH / 2, 204, 20, accent, "700", "center");
+  drawText(firstMessage, GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
+  drawText(secondMessage, GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
+
+  drawPanel(PRIMARY_OVERLAY_BUTTON_BOUNDS.x, PRIMARY_OVERLAY_BUTTON_BOUNDS.y,
+    PRIMARY_OVERLAY_BUTTON_BOUNDS.width, PRIMARY_OVERLAY_BUTTON_BOUNDS.height,
+    gameState === GAME_STATES.COMPLETED ? "#10332a" : "#172d38");
+  drawText(primaryLabel, GAME_WIDTH / 2,
+    PRIMARY_OVERLAY_BUTTON_BOUNDS.y + PRIMARY_OVERLAY_BUTTON_BOUNDS.height / 2,
     10, accent, "700", "center");
+
+  if (showSecondaryButton) {
+    drawPanel(SECONDARY_OVERLAY_BUTTON_BOUNDS.x, SECONDARY_OVERLAY_BUTTON_BOUNDS.y,
+      SECONDARY_OVERLAY_BUTTON_BOUNDS.width, SECONDARY_OVERLAY_BUTTON_BOUNDS.height,
+      "#282b30");
+    drawText("RESTART LEVEL", GAME_WIDTH / 2,
+      SECONDARY_OVERLAY_BUTTON_BOUNDS.y + SECONDARY_OVERLAY_BUTTON_BOUNDS.height / 2,
+      9, COLORS.text, "700", "center");
+  }
 }
 
 function render() {
@@ -1907,8 +2046,8 @@ function render() {
   drawGridMap(distribution, hazardWarnings);
   drawDistributionPanel(distribution, progress);
   drawStatusBar(distribution);
-  if (levelOutcome) {
-    drawLevelOutcome();
+  if (gameState !== GAME_STATES.PLAYING) {
+    drawStateOverlay();
   }
 }
 
@@ -1926,6 +2065,7 @@ function gameLoop(timestamp) {
 }
 
 window.addEventListener("resize", resizeCanvas);
+window.addEventListener("keydown", handleKeyDown);
 canvas.addEventListener("pointerdown", handlePointerDown);
 canvas.addEventListener("pointermove", handlePointerMove);
 canvas.addEventListener("pointerup", stopDraggingOutput);
