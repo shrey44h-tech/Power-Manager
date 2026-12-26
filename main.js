@@ -39,8 +39,8 @@ const generators = [
     id: "hydro",
     name: "RIVER HYDRO",
     label: "GENERATOR 01",
-    active: true,
-    outputMW: 20,
+    active: false,
+    outputMW: 30,
     maxOutputMW: 40,
     color: COLORS.cyan
   })
@@ -357,6 +357,16 @@ function getLevelProgress(distribution) {
   const demandMW = getTotalDemandMW();
   const generationMW = getTotalGenerationMW();
 
+  if (!generators.some(generator => generator.active)) {
+    return {
+      step: "STEP 1 OF 2",
+      instruction: selectedGeneratorId
+        ? "ACTIVATE TO SERVE NORTH (12 MW)"
+        : "SELECT RIVER HYDRO TO BEGIN",
+      color: COLORS.cyan
+    };
+  }
+
   if (generationMW !== demandMW) {
     return {
       step: "STEP 1 OF 2",
@@ -370,7 +380,7 @@ function getLevelProgress(distribution) {
   if (distribution.totalDeliveredMW < demandMW) {
     return {
       step: "STEP 2 OF 2",
-      instruction: "RESTORE ALL BLOCKED ROUTES",
+      instruction: "RESTORE SOUTH ROUTE",
       color: COLORS.amber
     };
   }
@@ -430,7 +440,7 @@ function drawHeader() {
 
   drawText("GRID / 01", 64, 28, 10, COLORS.cyan, "700");
   drawText("POWER CONTROL", 64, 49, 19, COLORS.text, "700");
-  drawText("LEVEL 01: GENERATE THEN DISTRIBUTE", 286, 39, 10, COLORS.muted, "500");
+  drawText("LEVEL 01: ACTIVATE THEN DISTRIBUTE", 286, 39, 10, COLORS.muted, "500");
 
   const gridOnline = getTotalGenerationMW() > 0;
   const gridColor = gridOnline ? COLORS.green : COLORS.muted;
@@ -671,7 +681,7 @@ function drawConsumer(consumer, delivery) {
 function drawGridMap(distribution) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 10, COLORS.text, "700");
-  drawText("SELECT GENERATOR | STEP 1: GENERATE | STEP 2: RESTORE RED LINE",
+  drawText("SELECT GENERATOR | STEP 1: ACTIVATE | STEP 2: RESTORE RED LINE",
     632, 103, 8, COLORS.muted, "600", "right");
   drawGridBackground();
 

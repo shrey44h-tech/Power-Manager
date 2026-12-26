@@ -36,8 +36,8 @@ is treated as blocked and cannot deliver electricity.
 
 ## Level 01
 
-Level 01 starts with River Hydro active at 20 MW, a 12 MW North District load,
-and an 18 MW South Quarter load. The south route starts blocked. Raise generation
-to 30 MW, then click the red south route to restore delivery to both zones.
-Three fixed obstacles mark blocked areas without overlapping interactive objects
-or the level's power routes.
+Level 01 starts with River Hydro offline and set to 30 MW, a 12 MW North
+District load, and an 18 MW South Quarter load. Select the generator and
+activate it to serve the first consumer; then click the red south route to
+restore delivery to both zones. Three fixed obstacles mark blocked areas
+without overlapping interactive objects or the level's power routes.
