@@ -22,33 +22,39 @@ Generator cards show RUN, IDLE, or OFF at a glance; the selected generator's
 controls panel displays its full operating status.
 Consumer zones are shown as building sprites with individual MW requirements.
 Total electricity demand is summed from those requirements and remains visible
-in the HUD while generator controls are open.
+in the HUD while generator controls are open. Priority targets A and B must
+both be fully powered at the same time.
 
 The primary objective is to match total generation to total demand (0 MW net
 balance). The HUD reports **Balanced** at zero, **Overloaded** when generation
 exceeds demand, and **Underpowered** when generation falls short.
 
 Generator feeds connect to the city hub, then branch to each consumer. Click a
-generator-to-consumer grid route to block or restore it; blocked routes are
-dashed red and cannot carry power. Delivery totals and per-consumer
-served/unserved demand update from the remaining unblocked paths.
+grid route to block or restore it; blocked routes are dashed red and cannot
+carry power. Live routes with power show moving flow highlights. Delivery
+totals and per-consumer served/unserved demand update from the remaining
+unblocked paths.
 
 Fixed obstacle sprites use collision bounds that are checked against every
 interactive grid object and power-line segment. A route intersecting an obstacle
 is treated as blocked and cannot deliver electricity.
+The grid also has bounded hazard movement, rendering, and route-collision
+support, but no dynamic hazards are active in this level yet.
 
 ## Level 01
 
-Level 01 starts with River Hydro offline and set to 30 MW. The North District,
-East Clinic, and South Quarter require 12 MW, 10 MW, and 18 MW respectively.
-Select and activate the generator, restore the blocked south route, then adjust
-output to 40 MW to serve all three consumers and balance the grid. Three fixed
-obstacles mark blocked areas without overlapping interactive objects or power
-routes.
+Level 01 starts with River Hydro offline at 30 MW and Wind Farm offline at
+20 MW. The North District, East Clinic, South Quarter, and West Industrial
+require 12 MW, 10 MW, 18 MW, and 14 MW respectively, for a total demand of
+54 MW. Activate both generators, restore the blocked East Clinic feed, then
+adjust their combined output to 54 MW. North District (Target A) and East
+Clinic (Target B) must be powered simultaneously, along with the remaining
+loads, to balance the grid. Three fixed obstacles mark blocked areas without
+overlapping interactive objects or power routes.
 
-The planned shortage at the start does not count toward failure. After the
+The planned shortage at the start does not count toward failure. After either
 generator is first activated, unmet demand starts a 60-second continuous
 shortage timer; serving every consumer resets it. Matching generation exactly
 to demand with every consumer served completes the level. Completion and
-failure each display a **Retry Level** button, which restores the initial
-generator output and blocked south route.
+failure each display a **Retry Level** button, which restores both generator
+setpoints and the blocked East Clinic feed.
