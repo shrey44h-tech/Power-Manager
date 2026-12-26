@@ -14,3 +14,5 @@ rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 
 Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, and drag the output slider to change its generation level.
+The status bar tracks total generated power and available capacity; generators
+show as generating, standby, or offline based on their current state and output.

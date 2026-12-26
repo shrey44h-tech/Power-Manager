@@ -138,6 +138,18 @@ function getGeneratorOutput(generator) {
   return generator.active ? generator.outputMW : 0;
 }
 
+function getGeneratorStatus(generator) {
+  if (!generator.active) {
+    return { label: "OFFLINE", color: COLORS.muted };
+  }
+
+  if (generator.outputMW === 0) {
+    return { label: "STANDBY", color: COLORS.amber };
+  }
+
+  return { label: "GENERATING", color: COLORS.green };
+}
+
 function getTotalGenerationMW() {
   return generators.reduce((total, generator) => total + getGeneratorOutput(generator), 0);
 }
@@ -257,6 +269,8 @@ function drawGenerator(generator) {
   const { x, y, width, height } = generator;
   const centerY = y + height / 2;
   const isSelected = generator.id === selectedGeneratorId;
+  const isGenerating = getGeneratorOutput(generator) > 0;
+  const status = getGeneratorStatus(generator);
   drawPanel(x, y, width, height, isSelected ? "#15313e" : COLORS.panelRaised);
 
   if (isSelected) {
@@ -269,13 +283,13 @@ function drawGenerator(generator) {
 
   context.beginPath();
   context.arc(x + 22, centerY, 12, 0, Math.PI * 2);
-  context.fillStyle = !generator.active
+  context.fillStyle = !isGenerating
     ? "rgba(120, 144, 156, 0.12)"
     : generator.color === COLORS.amber
     ? "rgba(255, 202, 105, 0.12)"
     : "rgba(67, 217, 255, 0.12)";
   context.fill();
-  context.strokeStyle = generator.active ? generator.color : COLORS.muted;
+  context.strokeStyle = isGenerating ? generator.color : status.color;
   context.lineWidth = 1.5;
   context.stroke();
 
@@ -287,12 +301,12 @@ function drawGenerator(generator) {
   context.lineTo(x + 27, centerY - 1);
   context.lineTo(x + 22, centerY - 1);
   context.closePath();
-  context.fillStyle = generator.active ? generator.color : COLORS.muted;
+  context.fillStyle = isGenerating ? generator.color : status.color;
   context.fill();
 
   drawText(generator.label, x + 42, y + 15, 8, COLORS.muted, "600");
   drawText(generator.name, x + 42, y + 31, 10, COLORS.text, "700");
-  const outputColor = generator.active ? generator.color : COLORS.muted;
+  const outputColor = isGenerating ? generator.color : status.color;
   drawText(`${getGeneratorOutput(generator)} MW`, x + 42, y + 47, 10, outputColor, "600");
 }
 
@@ -406,17 +420,22 @@ function drawDistributionPanel() {
 }
 
 function drawGeneratorControls(generator) {
+  const status = getGeneratorStatus(generator);
   drawText("GENERATOR CONTROL", 682, 103, 10, COLORS.text, "700");
   drawText(generator.name, 684, 140, 11, COLORS.text, "700");
   drawText(generator.label, 684, 160, 8, COLORS.muted, "600");
 
-  drawPanel(812, 125, 106, 28, generator.active ? "#102b2b" : "#282b30");
+  const statusBackground = status.label === "GENERATING"
+    ? "#102b2b"
+    : status.label === "STANDBY"
+      ? "#332c1c"
+      : "#282b30";
+  drawPanel(812, 125, 106, 28, statusBackground);
   context.beginPath();
   context.arc(825, 139, 3, 0, Math.PI * 2);
-  context.fillStyle = generator.active ? COLORS.green : COLORS.muted;
+  context.fillStyle = status.color;
   context.fill();
-  drawText(generator.active ? "ACTIVE" : "INACTIVE", 835, 139, 8,
-    generator.active ? COLORS.green : COLORS.muted, "700");
+  drawText(status.label, 835, 139, 8, status.color, "700");
 
   drawPanel(682, 180, 236, 40, generator.active ? "#382c1b" : "#10332a");
   drawText(
@@ -486,8 +505,8 @@ function drawStatusBar() {
   context.lineTo(608, 509);
   context.stroke();
 
-  drawText("GRID FREQUENCY", 194, 487, 8, COLORS.muted, "600");
-  drawText("60.0 Hz", 194, 505, 11, COLORS.text, "700");
+  drawText("TOTAL GENERATED", 194, 487, 8, COLORS.muted, "600");
+  drawText(`${getTotalGenerationMW()} MW`, 194, 505, 11, COLORS.text, "700");
   drawText(hasShortfall ? "CAPACITY DEFICIT" : "AVAILABLE CAPACITY", 410, 487, 8, COLORS.muted, "600");
   drawText(`${netCapacityMW} MW`, 410, 505, 11, hasShortfall ? COLORS.amber : COLORS.text, "700");
   drawText("NETWORK", 628, 487, 8, COLORS.muted, "600");
