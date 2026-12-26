@@ -35,23 +35,14 @@ function createGameObject(type, x, y, width, height, properties = {}) {
 }
 
 const generators = [
-  createGameObject("generator", 44, 144, 136, 60, {
+  createGameObject("generator", 44, 225, 136, 60, {
     id: "hydro",
     name: "RIVER HYDRO",
     label: "GENERATOR 01",
     active: true,
-    outputMW: 50,
-    maxOutputMW: 60,
+    outputMW: 20,
+    maxOutputMW: 40,
     color: COLORS.cyan
-  }),
-  createGameObject("generator", 44, 306, 136, 60, {
-    id: "solar",
-    name: "SOLAR ARRAY",
-    label: "GENERATOR 02",
-    active: true,
-    outputMW: 35,
-    maxOutputMW: 45,
-    color: COLORS.amber
   })
 ];
 
@@ -70,19 +61,13 @@ const consumers = [
     id: "north",
     name: "NORTH DISTRICT",
     kind: "RESIDENTIAL",
-    demandMW: 24
-  }),
-  createGameObject("consumer", 500, 230, 140, 56, {
-    id: "east",
-    name: "EAST WORKS",
-    kind: "INDUSTRIAL",
-    demandMW: 31
+    demandMW: 12
   }),
   createGameObject("consumer", 500, 328, 140, 56, {
     id: "south",
     name: "SOUTH QUARTER",
     kind: "COMMERCIAL",
-    demandMW: 15
+    demandMW: 18
   })
 ];
 
@@ -92,15 +77,7 @@ const connections = [
     id: "hydro-feed",
     from: "hydro",
     to: distributionHub.id,
-    points: [[180, 174], [230, 174], [230, 255], [310, 255]],
-    color: COLORS.cyan,
-    blocked: false
-  },
-  {
-    id: "solar-feed",
-    from: "solar",
-    to: distributionHub.id,
-    points: [[180, 336], [230, 336], [230, 255], [310, 255]],
+    points: [[180, 255], [310, 255]],
     color: COLORS.amber,
     blocked: false
   },
@@ -121,20 +98,12 @@ const connections = [
     blocked: false
   },
   {
-    id: "east-feed",
-    from: JUNCTION_ID,
-    to: "east",
-    points: [[430, 255], [500, 258]],
-    color: COLORS.cyan,
-    blocked: false
-  },
-  {
     id: "south-feed",
     from: JUNCTION_ID,
     to: "south",
     points: [[430, 255], [430, 356], [500, 356]],
     color: COLORS.cyan,
-    blocked: false
+    blocked: true
   }
 ];
 
@@ -384,6 +353,35 @@ function getGridStatus(distribution) {
   return { label: "BALANCED", color: COLORS.green, balanceMW };
 }
 
+function getLevelProgress(distribution) {
+  const demandMW = getTotalDemandMW();
+  const generationMW = getTotalGenerationMW();
+
+  if (generationMW !== demandMW) {
+    return {
+      step: "STEP 1 OF 2",
+      instruction: generationMW < demandMW
+        ? `RAISE OUTPUT TO ${demandMW} MW`
+        : `REDUCE OUTPUT TO ${demandMW} MW`,
+      color: COLORS.cyan
+    };
+  }
+
+  if (distribution.totalDeliveredMW < demandMW) {
+    return {
+      step: "STEP 2 OF 2",
+      instruction: "RESTORE ALL BLOCKED ROUTES",
+      color: COLORS.amber
+    };
+  }
+
+  return {
+    step: "LEVEL COMPLETE",
+    instruction: "BOTH CONSUMER ZONES POWERED",
+    color: COLORS.green
+  };
+}
+
 function drawText(text, x, y, size, color, weight = "400", align = "left") {
   context.fillStyle = color;
   context.font = `${weight} ${size}px system-ui, sans-serif`;
@@ -432,7 +430,7 @@ function drawHeader() {
 
   drawText("GRID / 01", 64, 28, 10, COLORS.cyan, "700");
   drawText("POWER CONTROL", 64, 49, 19, COLORS.text, "700");
-  drawText("OBJECTIVE: MATCH GENERATION TO DEMAND", 286, 39, 10, COLORS.muted, "500");
+  drawText("LEVEL 01: GENERATE THEN DISTRIBUTE", 286, 39, 10, COLORS.muted, "500");
 
   const gridOnline = getTotalGenerationMW() > 0;
   const gridColor = gridOnline ? COLORS.green : COLORS.muted;
@@ -673,7 +671,7 @@ function drawConsumer(consumer, delivery) {
 function drawGridMap(distribution) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 10, COLORS.text, "700");
-  drawText("SELECT GENERATOR FOR CONTROLS | CLICK LINE TO BLOCK/RESTORE",
+  drawText("SELECT GENERATOR | STEP 1: GENERATE | STEP 2: RESTORE RED LINE",
     632, 103, 8, COLORS.muted, "600", "right");
   drawGridBackground();
 
@@ -700,10 +698,11 @@ function drawGridMap(distribution) {
 
 function drawDistributionPanel(distribution) {
   drawPanel(664, 82, 272, 374);
+  const progress = getLevelProgress(distribution);
   const selectedGenerator = getSelectedGenerator();
 
   if (selectedGenerator) {
-    drawGeneratorControls(selectedGenerator, distribution);
+    drawGeneratorControls(selectedGenerator, distribution, progress);
     return;
   }
 
@@ -739,9 +738,12 @@ function drawDistributionPanel(distribution) {
   drawText(`${distribution.totalDeliveredMW} MW`, 916, 393, 12, COLORS.text, "700", "right");
   drawText("TOTAL DEMAND", 684, 421, 8, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 916, 421, 10, COLORS.text, "700", "right");
+  drawPanel(680, 300, 240, 66, "#10222e");
+  drawText(progress.step, 694, 318, 8, progress.color, "700");
+  drawText(progress.instruction, 694, 342, 9, COLORS.text, "600");
 }
 
-function drawGeneratorControls(generator, distribution) {
+function drawGeneratorControls(generator, distribution, progress) {
   const status = getGeneratorStatus(generator);
   drawText("GENERATOR CONTROL", 682, 103, 10, COLORS.text, "700");
   drawText(generator.name, 684, 140, 11, COLORS.text, "700");
@@ -814,7 +816,7 @@ function drawGeneratorControls(generator, distribution) {
   drawText("GRID DELIVERY", 684, 400, 8, COLORS.muted, "600");
   drawText(`${distribution.totalDeliveredMW}/${getTotalDemandMW()} MW`,
     916, 400, 10, COLORS.text, "700", "right");
-  drawText("DRAG THE SLIDER TO SET OUTPUT", 684, 421, 8, COLORS.cyan, "600");
+  drawText(`${progress.step}: ${progress.instruction}`, 684, 421, 8, progress.color, "600");
 }
 
 function drawStatusBar(distribution) {
