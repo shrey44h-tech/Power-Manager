@@ -41,11 +41,27 @@ generation is balanced but an individual generator is off target.
 ## Scoring
 
 Earn 10 points for each continuous second that both priority targets stay in
-range, 25 points once per run for exact 54 MW generation with both generators
-on their target outputs, and 100 points for completing the fully balanced
-level. The score HUD also tracks the current and longest dual-target streak,
-precision bonuses, and level clears. The best score is saved in browser storage;
-restarting a level resets the run score but preserves the best.
+range, 25 points once per run for exact 54 MW generation with River Hydro at
+32 MW and Wind Farm at its normal 22 MW target, and 100 points for completing
+the fully balanced level. The score HUD also tracks the current and longest
+dual-target streak, precision bonuses, and level clears. The best score is
+saved in browser storage; restarting a level resets the run score but
+preserves the best.
+
+## Peak Hour
+
+A 30-second countdown starts when play begins. At peak hour, total demand rises
+to 55 MW: North District requires 13 MW and accepts 11–13 MW, while East
+Clinic's 10 MW demand remains the same but its acceptable range tightens to
+9–10 MW. Generator targets update to River Hydro 32 MW and Wind Farm 23 MW.
+These live demand and target values are reflected in the HUD.
+
+To complete the level, keep the full grid balanced for 20 seconds during peak
+hour. The hold timer only counts down while all demand is delivered, generation
+matches demand and both generators are on their current targets, and both
+priority targets are in range. It pauses when balance is lost and resumes when
+restored; pausing the game also freezes the peak schedule and hold timer. The
+existing 60-second continuous imbalance failure rule still applies.
 
 Generator feeds connect to the city hub, then branch to each consumer. Click a
 grid route to block or restore it; blocked routes are dashed red and cannot
@@ -64,7 +80,7 @@ at 1.1 rad/s. Amber dashed routes and a header countdown warn two seconds before
 impact. During interference, affected routes turn red and dashed and lose 8%
 transfer efficiency rather than closing completely. The generator controls
 remain available: temporarily raise output to cover the transfer loss, then
-restore River Hydro to 32 MW and Wind Farm to 22 MW once the hazard clears.
+return generators to their current phase targets once the hazard clears.
 
 ## Level 01
 

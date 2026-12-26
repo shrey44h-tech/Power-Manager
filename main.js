@@ -7,6 +7,9 @@ const IMBALANCE_FAILURE_SECONDS = 60;
 const BALANCED_LEVEL_POINTS = 100;
 const DUAL_TARGET_POINTS_PER_SECOND = 10;
 const PRECISION_BONUS_POINTS = 25;
+const PRECISION_BONUS_GENERATION_MW = 54;
+const PEAK_START_DELAY_SECONDS = 30;
+const PEAK_BALANCE_DURATION_SECONDS = 20;
 const HAZARD_WARNING_SECONDS = 2;
 const HAZARD_WARNING_STEP_SECONDS = 0.1;
 const HAZARD_TRANSFER_EFFICIENCY = 0.92;
@@ -115,7 +118,9 @@ const generators = [
     active: false,
     initialOutputMW: 30,
     outputMW: 30,
+    normalTargetOutputMW: 32,
     targetOutputMW: 32,
+    peakTargetOutputMW: 32,
     maxOutputMW: 32,
     color: COLORS.cyan,
     activationAnimationSeconds: 0,
@@ -128,7 +133,9 @@ const generators = [
     active: false,
     initialOutputMW: 20,
     outputMW: 20,
+    normalTargetOutputMW: 22,
     targetOutputMW: 22,
+    peakTargetOutputMW: 23,
     maxOutputMW: 30,
     color: COLORS.amber,
     activationAnimationSeconds: 0,
@@ -152,7 +159,11 @@ const consumers = [
     name: "NORTH DISTRICT",
     kind: "RESIDENTIAL",
     priorityTarget: "A",
+    normalDemandMW: 12,
+    peakDemandMW: 13,
     acceptablePowerRange: { minimumMW: 10, maximumMW: 12 },
+    normalAcceptablePowerRange: { minimumMW: 10, maximumMW: 12 },
+    peakAcceptablePowerRange: { minimumMW: 11, maximumMW: 13 },
     demandMW: 12
   }),
   createGameObject("consumer", 500, 204, 140, 56, {
@@ -160,7 +171,11 @@ const consumers = [
     name: "EAST CLINIC",
     kind: "PUBLIC SERVICES",
     priorityTarget: "B",
+    normalDemandMW: 10,
+    peakDemandMW: 10,
     acceptablePowerRange: { minimumMW: 8, maximumMW: 10 },
+    normalAcceptablePowerRange: { minimumMW: 8, maximumMW: 10 },
+    peakAcceptablePowerRange: { minimumMW: 9, maximumMW: 10 },
     demandMW: 10
   }),
   createGameObject("consumer", 500, 288, 140, 56, {
@@ -464,6 +479,9 @@ let gameState = GAME_STATES.START;
 let imbalanceTimerStarted = false;
 let imbalanceSeconds = 0;
 let currentScore = 0;
+let peakHourActive = false;
+let peakCountdownSeconds = PEAK_START_DELAY_SECONDS;
+let peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
 let scorePersistenceAvailable = true;
 let dualTargetStreakSeconds = 0;
 let longestDualTargetStreakSeconds = 0;
@@ -515,6 +533,43 @@ function awardPoints(points) {
     bestScore = currentScore;
     persistBestScore();
   }
+}
+
+function setPeakHourActive(active) {
+  peakHourActive = active;
+  for (const generator of generators) {
+    generator.targetOutputMW = active
+      ? generator.peakTargetOutputMW
+      : generator.normalTargetOutputMW;
+  }
+  for (const consumer of consumers) {
+    if (consumer.peakDemandMW === undefined) {
+      continue;
+    }
+    consumer.demandMW = active
+      ? consumer.peakDemandMW
+      : consumer.normalDemandMW;
+    const acceptablePowerRange = active
+      ? consumer.peakAcceptablePowerRange
+      : consumer.normalAcceptablePowerRange;
+    consumer.acceptablePowerRange = { ...acceptablePowerRange };
+  }
+  if (active) {
+    peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
+  }
+}
+
+function updatePeakSchedule(deltaSeconds) {
+  if (peakHourActive) {
+    return false;
+  }
+  const secondsUntilPeak = peakCountdownSeconds - deltaSeconds;
+  peakCountdownSeconds = secondsUntilPeak <= 1e-6 ? 0 : secondsUntilPeak;
+  if (peakCountdownSeconds === 0) {
+    setPeakHourActive(true);
+    return true;
+  }
+  return false;
 }
 
 function transitionGameState(nextState) {
@@ -662,6 +717,14 @@ function arePriorityTargetsInRange(distribution) {
   return targets.length === 2 && getPriorityTargetCount(distribution) === targets.length;
 }
 
+function isGridBalanced(distribution) {
+  const demandMW = getTotalDemandMW();
+  return distribution.totalDeliveredMW >= demandMW
+    && getTotalGenerationMW() === demandMW
+    && arePriorityTargetsInRange(distribution)
+    && areGeneratorSetpointsOnTarget();
+}
+
 function updatePerformance(deltaSeconds, distribution) {
   if (arePriorityTargetsInRange(distribution)) {
     dualTargetStreakSeconds += deltaSeconds;
@@ -680,8 +743,10 @@ function updatePerformance(deltaSeconds, distribution) {
     rewardedTargetStreakSeconds = 0;
   }
 
-  const preciseGeneration = getTotalGenerationMW() === getTotalDemandMW()
-    && areGeneratorSetpointsOnTarget();
+  const preciseGeneration = getTotalGenerationMW() === PRECISION_BONUS_GENERATION_MW
+    && generators.every(generator =>
+      generator.active && generator.outputMW === generator.normalTargetOutputMW
+    );
   if (!precisionBonusAwarded && preciseGeneration) {
     precisionBonusAwarded = true;
     precisionBonusCount += 1;
@@ -1101,9 +1166,25 @@ function getLevelProgress(distribution) {
     };
   }
 
+  if (!peakHourActive) {
+    return {
+      step: `PEAK IN ${Math.ceil(peakCountdownSeconds)}s`,
+      instruction: "PREPARE FOR PEAK DEMAND",
+      color: COLORS.amber
+    };
+  }
+
+  if (peakBalanceSecondsRemaining > 0) {
+    return {
+      step: "PEAK HOLD",
+      instruction: `MAINTAIN BALANCE FOR ${Math.ceil(peakBalanceSecondsRemaining)}s`,
+      color: COLORS.amber
+    };
+  }
+
   return {
     step: "LEVEL COMPLETE",
-    instruction: "TARGETS IN RANGE; SETPOINTS ON TARGET",
+    instruction: "PEAK BALANCE MAINTAINED",
     color: COLORS.green
   };
 }
@@ -1755,6 +1836,26 @@ function drawStatusBar(distribution) {
     : penaltyActive
       ? `PENALTY IN ${Math.ceil(IMBALANCE_FAILURE_SECONDS - imbalanceSeconds)}s`
       : balanceFeedback;
+  const peakTimerMessage = gameState === GAME_STATES.PAUSED
+    ? "PEAK PAUSED"
+    : gameState === GAME_STATES.COMPLETED
+      ? "PEAK COMPLETE"
+      : gameState === GAME_STATES.FAILED
+        ? "PEAK STOPPED"
+        : gameState === GAME_STATES.START
+          ? `PEAK STARTS IN ${Math.ceil(peakCountdownSeconds)}s`
+          : !peakHourActive
+            ? `PEAK IN ${Math.ceil(peakCountdownSeconds)}s`
+            : isGridBalanced(distribution)
+              ? `PEAK HOLD ${Math.ceil(peakBalanceSecondsRemaining)}s`
+              : `HOLD PAUSED ${Math.ceil(peakBalanceSecondsRemaining)}s`;
+  const peakTimerColor = gameState === GAME_STATES.COMPLETED
+    ? COLORS.green
+    : gameState === GAME_STATES.FAILED
+      ? COLORS.red
+      : peakHourActive
+        ? COLORS.amber
+        : COLORS.cyan;
   const balanceText = gridStatus.balanceMW > 0
     ? `+${gridStatus.balanceMW} MW`
     : `${gridStatus.balanceMW} MW`;
@@ -1778,7 +1879,8 @@ function drawStatusBar(distribution) {
   drawText(balanceText, 410, 505, 12, gridStatus.color, "700");
   drawText("TOTAL DEMAND", 628, 487, 9, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 628, 505, 12, COLORS.text, "700");
-  drawText(statusMessage, 916, 497, 9,
+  drawText(peakTimerMessage, 916, 487, 8, peakTimerColor, "600", "right");
+  drawText(statusMessage, 916, 505, 8,
     penaltyActive ? COLORS.red : gridStatus.color, "600", "right");
 }
 
@@ -1862,6 +1964,9 @@ function adjustGeneratorOutput(generator, adjustmentMW) {
 }
 
 function resetLevel() {
+  setPeakHourActive(false);
+  peakCountdownSeconds = PEAK_START_DELAY_SECONDS;
+  peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
   for (const generator of generators) {
     generator.active = false;
     generator.outputMW = generator.initialOutputMW;
@@ -2056,24 +2161,34 @@ function update(deltaSeconds) {
   }
 
   updateHazards(deltaSeconds);
-  const distribution = calculateDistribution();
+  let distribution = calculateDistribution();
   updatePerformance(deltaSeconds, distribution);
+  const peakStartedThisFrame = updatePeakSchedule(deltaSeconds);
+  if (peakStartedThisFrame) {
+    distribution = calculateDistribution();
+  }
+  const balanced = isGridBalanced(distribution);
+
+  if (peakHourActive && balanced && !peakStartedThisFrame) {
+    const remainingBalanceSeconds = peakBalanceSecondsRemaining - deltaSeconds;
+    peakBalanceSecondsRemaining = remainingBalanceSeconds <= 1e-6
+      ? 0
+      : remainingBalanceSeconds;
+    if (peakBalanceSecondsRemaining === 0) {
+      imbalanceSeconds = 0;
+      balanceCompletions += 1;
+      awardPoints(BALANCED_LEVEL_POINTS);
+      transitionGameState(GAME_STATES.COMPLETED);
+      playFeedbackSound(880, 0.32);
+      return;
+    }
+  }
 
   if (!imbalanceTimerStarted) {
     return;
   }
-
-  const demandMW = getTotalDemandMW();
-  const balanced = distribution.totalDeliveredMW >= demandMW
-    && getTotalGenerationMW() === demandMW
-    && arePriorityTargetsInRange(distribution)
-    && areGeneratorSetpointsOnTarget();
   if (balanced) {
     imbalanceSeconds = 0;
-    balanceCompletions += 1;
-    awardPoints(BALANCED_LEVEL_POINTS);
-    transitionGameState(GAME_STATES.COMPLETED);
-    playFeedbackSound(880, 0.32);
     return;
   }
 
@@ -2096,7 +2211,7 @@ function drawStateOverlay() {
   if (gameState === GAME_STATES.START) {
     title = `LEVEL ${String(currentLevel).padStart(2, "0")}`;
     firstMessage = "ACTIVATE BOTH GENERATORS";
-    secondMessage = "BALANCE ALL LOADS AND PRIORITY TARGETS";
+    secondMessage = "BALANCE ALL LOADS AND TARGETS; PEAK IN 30s";
     thirdMessage = `BEST SCORE ${bestScore}`;
     primaryLabel = "START LEVEL";
   } else if (gameState === GAME_STATES.PAUSED) {
@@ -2109,7 +2224,7 @@ function drawStateOverlay() {
   } else if (gameState === GAME_STATES.COMPLETED) {
     title = "LEVEL COMPLETE";
     firstMessage = "BOTH TARGETS WITHIN RANGE";
-    secondMessage = `ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW`;
+    secondMessage = `ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW · PEAK HELD ${PEAK_BALANCE_DURATION_SECONDS}s`;
     thirdMessage = `SCORE ${currentScore} · BEST ${bestScore} · STREAK ${Math.floor(longestDualTargetStreakSeconds)}s · PREC ${precisionBonusCount} · CLEARS ${balanceCompletions}`;
     primaryLabel = "RESTART LEVEL";
     accent = COLORS.green;
