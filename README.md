@@ -39,8 +39,12 @@ unblocked paths.
 Fixed obstacle sprites use collision bounds that are checked against every
 interactive grid object and power-line segment. A route intersecting an obstacle
 is treated as blocked and cannot deliver electricity.
-The grid also has bounded hazard movement, rendering, and route-collision
-support, but no dynamic hazards are active in this level yet.
+Two electrical interference hazards are active: a vertical sweep across the
+main trunk and an orbiting pulse across the south feeder. Their collision bounds
+move with them and temporarily block any power connection they intersect;
+affected lines turn red and dashed until the hazard passes.
+When interference temporarily interrupts distribution, wait for the affected
+hazard to move clear before balancing the grid.
 
 ## Level 01
 

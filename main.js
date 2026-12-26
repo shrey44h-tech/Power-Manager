@@ -5,7 +5,6 @@ const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
 const SHORTAGE_FAILURE_SECONDS = 60;
 const GENERATOR_PULSE_SECONDS = 0.65;
-const HAZARD_MOVEMENT_BOUNDS = { x: 34, y: 116, width: 606, height: 330 };
 const COLORS = {
   background: "#07131d",
   panel: "#0d1d29",
@@ -37,17 +36,47 @@ function createGameObject(type, x, y, width, height, properties = {}) {
   };
 }
 
-function createHazard(id, x, y, width, height, velocityX, velocityY) {
-  return createGameObject("hazard", x, y, width, height, {
+function createHazard(id, width, height, pattern) {
+  const { type: movementPattern, ...patternSettings } = pattern;
+  let initialPosition;
+  let pathLength = 0;
+  if (movementPattern === "sweep") {
+    initialPosition = patternSettings.start;
+    pathLength = Math.hypot(
+      patternSettings.end.x - patternSettings.start.x,
+      patternSettings.end.y - patternSettings.start.y
+    );
+    if (pathLength === 0 || patternSettings.speed <= 0) {
+      throw new Error(`Hazard "${id}" requires a non-zero path and positive speed.`);
+    }
+  } else if (movementPattern === "orbit") {
+    initialPosition = {
+      x: patternSettings.center.x
+        + Math.cos(patternSettings.phase) * patternSettings.radiusX,
+      y: patternSettings.center.y
+        + Math.sin(patternSettings.phase) * patternSettings.radiusY
+    };
+    if (patternSettings.radiusX <= 0
+      || patternSettings.radiusY <= 0
+      || patternSettings.angularSpeed <= 0) {
+      throw new Error(`Hazard "${id}" requires positive orbit radii and angular speed.`);
+    }
+  } else {
+    throw new Error(`Hazard "${id}" has an unsupported movement pattern.`);
+  }
+
+  return createGameObject("hazard", initialPosition.x, initialPosition.y, width, height, {
     id,
     active: true,
     initiallyActive: true,
-    velocityX,
-    velocityY,
-    initialX: x,
-    initialY: y,
-    initialVelocityX: velocityX,
-    initialVelocityY: velocityY
+    movementPattern,
+    ...patternSettings,
+    pathLength,
+    pathDistance: 0,
+    direction: 1,
+    initialPhase: patternSettings.phase || 0,
+    initialX: initialPosition.x,
+    initialY: initialPosition.y
   });
 }
 
@@ -180,7 +209,24 @@ const connections = [
   }
 ];
 
-const hazards = [];
+const hazards = [
+  createHazard("storm-sweep", 18, 18, {
+    type: "sweep",
+    start: { x: 396, y: 220 },
+    end: { x: 396, y: 280 },
+    speed: 30,
+    color: COLORS.red
+  }),
+  createHazard("magnetic-orbit", 18, 18, {
+    type: "orbit",
+    center: { x: 454, y: 316 },
+    radiusX: 16,
+    radiusY: 26,
+    angularSpeed: 1.1,
+    phase: 0,
+    color: COLORS.amber
+  })
+];
 
 const obstacles = [
   createGameObject("obstacle", 268, 198, 28, 28, {
@@ -438,26 +484,33 @@ function updateHazards(deltaSeconds) {
       continue;
     }
 
-    let nextX = hazard.x + hazard.velocityX * deltaSeconds;
-    let nextY = hazard.y + hazard.velocityY * deltaSeconds;
-    const maximumX = HAZARD_MOVEMENT_BOUNDS.x
-      + HAZARD_MOVEMENT_BOUNDS.width - hazard.width;
-    const maximumY = HAZARD_MOVEMENT_BOUNDS.y
-      + HAZARD_MOVEMENT_BOUNDS.height - hazard.height;
+    if (hazard.movementPattern === "sweep") {
+      let remainingDistance = hazard.speed * deltaSeconds;
+      while (remainingDistance > 0) {
+        const distanceToEnd = hazard.direction > 0
+          ? hazard.pathLength - hazard.pathDistance
+          : hazard.pathDistance;
+        const distance = Math.min(remainingDistance, distanceToEnd);
+        hazard.pathDistance += hazard.direction * distance;
+        remainingDistance -= distance;
+        if (distance === distanceToEnd) {
+          hazard.direction *= -1;
+        }
+      }
 
-    if (nextX < HAZARD_MOVEMENT_BOUNDS.x || nextX > maximumX) {
-      hazard.velocityX *= -1;
-      nextX = Math.max(HAZARD_MOVEMENT_BOUNDS.x, Math.min(maximumX, nextX));
-    }
-    if (nextY < HAZARD_MOVEMENT_BOUNDS.y || nextY > maximumY) {
-      hazard.velocityY *= -1;
-      nextY = Math.max(HAZARD_MOVEMENT_BOUNDS.y, Math.min(maximumY, nextY));
+      const progress = hazard.pathDistance / hazard.pathLength;
+      hazard.x = hazard.start.x + (hazard.end.x - hazard.start.x) * progress;
+      hazard.y = hazard.start.y + (hazard.end.y - hazard.start.y) * progress;
+    } else if (hazard.movementPattern === "orbit") {
+      hazard.phase = (hazard.phase + hazard.angularSpeed * deltaSeconds) % (Math.PI * 2);
+      hazard.x = hazard.center.x + Math.cos(hazard.phase) * hazard.radiusX;
+      hazard.y = hazard.center.y + Math.sin(hazard.phase) * hazard.radiusY;
+    } else {
+      throw new Error(`Hazard "${hazard.id}" has an unsupported movement pattern.`);
     }
 
-    hazard.x = nextX;
-    hazard.y = nextY;
-    hazard.collisionBounds.x = nextX + 4;
-    hazard.collisionBounds.y = nextY + 4;
+    hazard.collisionBounds.x = hazard.x + 4;
+    hazard.collisionBounds.y = hazard.y + 4;
   }
 }
 
@@ -572,7 +625,9 @@ function getLevelProgress(distribution) {
   if (hasBlockedConsumer) {
     return {
       step: "STEP 2 OF 3",
-      instruction: "RESTORE BLOCKED ROUTES",
+      instruction: connections.some(connection => connection.blocked)
+        ? "RESTORE BLOCKED ROUTES"
+        : "WAIT FOR HAZARD TO CLEAR",
       color: COLORS.amber
     };
   }
@@ -853,8 +908,18 @@ function drawHazards() {
       continue;
     }
 
+    const pulse = 0.12 + (Math.sin(animationTime * 7) + 1) * 0.05;
+    context.save();
+    context.globalAlpha = pulse;
+    context.beginPath();
+    context.arc(hazard.x + hazard.width / 2, hazard.y + hazard.height / 2,
+      hazard.width * 0.8, 0, Math.PI * 2);
+    context.fillStyle = hazard.color;
+    context.fill();
+    context.restore();
+
     drawPanel(hazard.x, hazard.y, hazard.width, hazard.height, "#3a1c26");
-    context.strokeStyle = COLORS.red;
+    context.strokeStyle = hazard.color;
     context.lineWidth = 1.5;
     context.beginPath();
     context.moveTo(hazard.x + 7, hazard.y + hazard.height / 2);
@@ -1242,9 +1307,10 @@ function resetLevel() {
   for (const hazard of hazards) {
     hazard.x = hazard.initialX;
     hazard.y = hazard.initialY;
-    hazard.velocityX = hazard.initialVelocityX;
-    hazard.velocityY = hazard.initialVelocityY;
     hazard.active = hazard.initiallyActive;
+    hazard.pathDistance = 0;
+    hazard.direction = 1;
+    hazard.phase = hazard.initialPhase;
     hazard.collisionBounds.x = hazard.x + 4;
     hazard.collisionBounds.y = hazard.y + 4;
   }
