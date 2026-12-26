@@ -4,6 +4,9 @@ const GAME_WIDTH = 960;
 const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
 const IMBALANCE_FAILURE_SECONDS = 60;
+const BALANCED_LEVEL_POINTS = 100;
+const DUAL_TARGET_POINTS_PER_SECOND = 10;
+const PRECISION_BONUS_POINTS = 25;
 const HAZARD_WARNING_SECONDS = 2;
 const HAZARD_WARNING_STEP_SECONDS = 0.1;
 const HAZARD_TRANSFER_EFFICIENCY = 0.92;
@@ -28,6 +31,7 @@ const GAME_STATE_TRANSITIONS = {
   [GAME_STATES.COMPLETED]: [GAME_STATES.START],
   [GAME_STATES.FAILED]: [GAME_STATES.START]
 };
+const BEST_SCORE_STORAGE_KEY = "power-manager-best-score";
 const COLORS = {
   background: "#07131d",
   panel: "#0d1d29",
@@ -459,9 +463,59 @@ let currentLevel = 1;
 let gameState = GAME_STATES.START;
 let imbalanceTimerStarted = false;
 let imbalanceSeconds = 0;
+let currentScore = 0;
+let scorePersistenceAvailable = true;
+let dualTargetStreakSeconds = 0;
+let longestDualTargetStreakSeconds = 0;
+let rewardedTargetStreakSeconds = 0;
+let precisionBonusAwarded = false;
+let precisionBonusCount = 0;
+let balanceCompletions = 0;
 let animationTime = 0;
 let audioContext = null;
 let outputAtDragStart = null;
+
+function loadBestScore() {
+  try {
+    const savedScore = window.localStorage.getItem(BEST_SCORE_STORAGE_KEY);
+    if (savedScore === null) {
+      return 0;
+    }
+
+    const parsedScore = Number(savedScore);
+    if (!/^\d+$/.test(savedScore) || !Number.isSafeInteger(parsedScore)) {
+      console.error("Saved best score is invalid; ignoring it.");
+      return 0;
+    }
+    return parsedScore;
+  } catch (error) {
+    scorePersistenceAvailable = false;
+    console.error("Unable to load the saved best score.", error);
+    return 0;
+  }
+}
+
+let bestScore = loadBestScore();
+
+function persistBestScore() {
+  if (!scorePersistenceAvailable) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(BEST_SCORE_STORAGE_KEY, String(bestScore));
+  } catch (error) {
+    scorePersistenceAvailable = false;
+    console.error("Unable to save the best score.", error);
+  }
+}
+
+function awardPoints(points) {
+  currentScore += points;
+  if (currentScore > bestScore) {
+    bestScore = currentScore;
+    persistBestScore();
+  }
+}
 
 function transitionGameState(nextState) {
   if (nextState === gameState) {
@@ -606,6 +660,33 @@ function getPriorityTargetCount(distribution) {
 function arePriorityTargetsInRange(distribution) {
   const targets = getPriorityTargets();
   return targets.length === 2 && getPriorityTargetCount(distribution) === targets.length;
+}
+
+function updatePerformance(deltaSeconds, distribution) {
+  if (arePriorityTargetsInRange(distribution)) {
+    dualTargetStreakSeconds += deltaSeconds;
+    longestDualTargetStreakSeconds = Math.max(
+      longestDualTargetStreakSeconds,
+      dualTargetStreakSeconds
+    );
+    const earnedWholeSeconds = Math.floor(dualTargetStreakSeconds + 1e-9);
+    const newlyEarnedSeconds = earnedWholeSeconds - rewardedTargetStreakSeconds;
+    if (newlyEarnedSeconds > 0) {
+      awardPoints(newlyEarnedSeconds * DUAL_TARGET_POINTS_PER_SECOND);
+      rewardedTargetStreakSeconds = earnedWholeSeconds;
+    }
+  } else {
+    dualTargetStreakSeconds = 0;
+    rewardedTargetStreakSeconds = 0;
+  }
+
+  const preciseGeneration = getTotalGenerationMW() === getTotalDemandMW()
+    && areGeneratorSetpointsOnTarget();
+  if (!precisionBonusAwarded && preciseGeneration) {
+    precisionBonusAwarded = true;
+    precisionBonusCount += 1;
+    awardPoints(PRECISION_BONUS_POINTS);
+  }
 }
 
 function playFeedbackTone(frequency, duration) {
@@ -1461,6 +1542,8 @@ function drawPriorityTargetIndicators(distribution) {
 function drawGridMap(distribution, hazardWarnings) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 11, COLORS.text, "700");
+  drawText(`SCORE ${currentScore} · BEST ${bestScore}`, 402, 103,
+    8, COLORS.amber, "700", "right");
   drawPriorityTargetIndicators(distribution);
   drawGridBackground();
 
@@ -1494,6 +1577,19 @@ function drawGridMap(distribution, hazardWarnings) {
   }
 }
 
+function drawPerformanceStats() {
+  const currentStreak = Math.floor(dualTargetStreakSeconds);
+  const longestStreak = Math.floor(longestDualTargetStreakSeconds);
+  drawText(
+    `DUAL ${currentStreak}/${longestStreak}s · PREC ${precisionBonusCount} · CLEAR ${balanceCompletions}`,
+    684,
+    445,
+    7,
+    COLORS.muted,
+    "600"
+  );
+}
+
 function drawDistributionPanel(distribution, progress) {
   drawPanel(664, 82, 272, 374);
   const selectedGenerator = getSelectedGenerator();
@@ -1505,6 +1601,7 @@ function drawDistributionPanel(distribution, progress) {
 
   if (selectedGenerator) {
     drawGeneratorControls(selectedGenerator, distribution, progress);
+    drawPerformanceStats();
     return;
   }
 
@@ -1542,6 +1639,7 @@ function drawDistributionPanel(distribution, progress) {
     916, 391, 12, COLORS.text, "700", "right");
   drawText("TOTAL DEMAND", 684, 419, 9, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 916, 419, 12, COLORS.text, "700", "right");
+  drawPerformanceStats();
 }
 
 function drawGeneratorControls(generator, distribution, progress) {
@@ -1787,6 +1885,13 @@ function resetLevel() {
   draggingOutputSlider = false;
   imbalanceTimerStarted = false;
   imbalanceSeconds = 0;
+  currentScore = 0;
+  dualTargetStreakSeconds = 0;
+  longestDualTargetStreakSeconds = 0;
+  rewardedTargetStreakSeconds = 0;
+  precisionBonusAwarded = false;
+  precisionBonusCount = 0;
+  balanceCompletions = 0;
   animationTime = 0;
   outputAtDragStart = null;
   transitionGameState(GAME_STATES.START);
@@ -1951,12 +2056,13 @@ function update(deltaSeconds) {
   }
 
   updateHazards(deltaSeconds);
+  const distribution = calculateDistribution();
+  updatePerformance(deltaSeconds, distribution);
 
   if (!imbalanceTimerStarted) {
     return;
   }
 
-  const distribution = calculateDistribution();
   const demandMW = getTotalDemandMW();
   const balanced = distribution.totalDeliveredMW >= demandMW
     && getTotalGenerationMW() === demandMW
@@ -1964,6 +2070,8 @@ function update(deltaSeconds) {
     && areGeneratorSetpointsOnTarget();
   if (balanced) {
     imbalanceSeconds = 0;
+    balanceCompletions += 1;
+    awardPoints(BALANCED_LEVEL_POINTS);
     transitionGameState(GAME_STATES.COMPLETED);
     playFeedbackSound(880, 0.32);
     return;
@@ -1980,6 +2088,7 @@ function drawStateOverlay() {
   let title;
   let firstMessage;
   let secondMessage;
+  let thirdMessage;
   let primaryLabel;
   let accent = COLORS.cyan;
   const showSecondaryButton = gameState === GAME_STATES.PAUSED;
@@ -1988,23 +2097,27 @@ function drawStateOverlay() {
     title = `LEVEL ${String(currentLevel).padStart(2, "0")}`;
     firstMessage = "ACTIVATE BOTH GENERATORS";
     secondMessage = "BALANCE ALL LOADS AND PRIORITY TARGETS";
+    thirdMessage = `BEST SCORE ${bestScore}`;
     primaryLabel = "START LEVEL";
   } else if (gameState === GAME_STATES.PAUSED) {
     title = "PAUSED";
     firstMessage = "GENERATION AND HAZARDS ARE PAUSED";
     secondMessage = "YOUR LEVEL PROGRESS IS PRESERVED";
+    thirdMessage = `SCORE ${currentScore} · TARGET STREAK ${Math.floor(dualTargetStreakSeconds)}s`;
     primaryLabel = "RESUME";
     accent = COLORS.amber;
   } else if (gameState === GAME_STATES.COMPLETED) {
     title = "LEVEL COMPLETE";
     firstMessage = "BOTH TARGETS WITHIN RANGE";
     secondMessage = `ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW`;
+    thirdMessage = `SCORE ${currentScore} · BEST ${bestScore} · STREAK ${Math.floor(longestDualTargetStreakSeconds)}s · PREC ${precisionBonusCount} · CLEARS ${balanceCompletions}`;
     primaryLabel = "RESTART LEVEL";
     accent = COLORS.green;
   } else {
     title = "GRID IMBALANCE";
     firstMessage = `IMBALANCE PERSISTED FOR ${IMBALANCE_FAILURE_SECONDS} SECONDS`;
     secondMessage = "CORRECT GENERATION AND TRY AGAIN";
+    thirdMessage = `SCORE ${currentScore} · BEST ${bestScore} · STREAK ${Math.floor(longestDualTargetStreakSeconds)}s · PREC ${precisionBonusCount}`;
     primaryLabel = "RETRY LEVEL";
     accent = COLORS.red;
   }
@@ -2016,6 +2129,7 @@ function drawStateOverlay() {
     GAME_WIDTH / 2, 204, 20, accent, "700", "center");
   drawText(firstMessage, GAME_WIDTH / 2, 247, 10, COLORS.text, "600", "center");
   drawText(secondMessage, GAME_WIDTH / 2, 270, 10, COLORS.text, "600", "center");
+  drawText(thirdMessage, GAME_WIDTH / 2, 293, 8, COLORS.muted, "600", "center");
 
   drawPanel(PRIMARY_OVERLAY_BUTTON_BOUNDS.x, PRIMARY_OVERLAY_BUTTON_BOUNDS.y,
     PRIMARY_OVERLAY_BUTTON_BOUNDS.width, PRIMARY_OVERLAY_BUTTON_BOUNDS.height,

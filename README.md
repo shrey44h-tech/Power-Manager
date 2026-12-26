@@ -38,6 +38,15 @@ when all setpoints match, **Overloaded** when generation exceeds demand,
 **Underpowered** when demand is not met, and **Setpoint Mismatch** when net
 generation is balanced but an individual generator is off target.
 
+## Scoring
+
+Earn 10 points for each continuous second that both priority targets stay in
+range, 25 points once per run for exact 54 MW generation with both generators
+on their target outputs, and 100 points for completing the fully balanced
+level. The score HUD also tracks the current and longest dual-target streak,
+precision bonuses, and level clears. The best score is saved in browser storage;
+restarting a level resets the run score but preserves the best.
+
 Generator feeds connect to the city hub, then branch to each consumer. Click a
 grid route to block or restore it; blocked routes are dashed red and cannot
 carry power. Live routes with power show moving flow highlights. Delivery
