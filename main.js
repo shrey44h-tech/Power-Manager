@@ -35,15 +35,21 @@ function createGameObject(type, x, y, width, height, properties = {}) {
 
 const generators = [
   createGameObject("generator", 44, 144, 136, 60, {
+    id: "hydro",
     name: "RIVER HYDRO",
     label: "GENERATOR 01",
-    output: "50 MW",
+    active: true,
+    outputMW: 50,
+    maxOutputMW: 60,
     color: COLORS.cyan
   }),
   createGameObject("generator", 44, 306, 136, 60, {
+    id: "solar",
     name: "SOLAR ARRAY",
     label: "GENERATOR 02",
-    output: "35 MW",
+    active: true,
+    outputMW: 35,
+    maxOutputMW: 45,
     color: COLORS.amber
   })
 ];
@@ -58,34 +64,39 @@ const distributionHub = createGameObject("distribution", 310, 221, 72, 68, {
 });
 
 const powerLines = [
-  { points: [[180, 174], [230, 174], [230, 255], [310, 255]], color: COLORS.cyan },
-  { points: [[180, 336], [230, 336], [230, 255]], color: COLORS.amber },
+  { sourceId: "hydro", points: [[180, 174], [230, 174], [230, 255], [310, 255]], color: COLORS.cyan },
+  { sourceId: "solar", points: [[180, 336], [230, 336], [230, 255]], color: COLORS.amber },
   { points: [[346, 190], [346, 221]], color: COLORS.green },
-  { points: [[382, 255], [430, 255], [430, 160], [500, 160]], color: COLORS.cyan },
-  { points: [[430, 255], [500, 258]], color: COLORS.cyan },
-  { points: [[430, 255], [430, 356], [500, 356]], color: COLORS.cyan }
+  { distribution: true, points: [[382, 255], [430, 255], [430, 160], [500, 160]], color: COLORS.cyan },
+  { distribution: true, points: [[430, 255], [500, 258]], color: COLORS.cyan },
+  { distribution: true, points: [[430, 255], [430, 356], [500, 356]], color: COLORS.cyan }
 ];
 
 const consumers = [
   createGameObject("consumer", 500, 132, 140, 56, {
     name: "NORTH DISTRICT",
     kind: "RESIDENTIAL",
-    load: "24 MW",
+    demandMW: 24,
     level: 0.68
   }),
   createGameObject("consumer", 500, 230, 140, 56, {
     name: "EAST WORKS",
     kind: "INDUSTRIAL",
-    load: "31 MW",
+    demandMW: 31,
     level: 0.84
   }),
   createGameObject("consumer", 500, 328, 140, 56, {
     name: "SOUTH QUARTER",
     kind: "COMMERCIAL",
-    load: "15 MW",
+    demandMW: 15,
     level: 0.52
   })
 ];
+
+const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
+const OUTPUT_SLIDER_BOUNDS = { x: 694, y: 258, width: 212, height: 20 };
+let selectedGeneratorId = null;
+let draggingOutputSlider = false;
 
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
@@ -110,6 +121,29 @@ function resizeCanvas() {
   canvas.width = Math.round(GAME_WIDTH * pixelRatio);
   canvas.height = Math.round(GAME_HEIGHT * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+}
+
+function pointInBounds(x, y, bounds) {
+  return x >= bounds.x
+    && x <= bounds.x + bounds.width
+    && y >= bounds.y
+    && y <= bounds.y + bounds.height;
+}
+
+function getSelectedGenerator() {
+  return generators.find(generator => generator.id === selectedGeneratorId) || null;
+}
+
+function getGeneratorOutput(generator) {
+  return generator.active ? generator.outputMW : 0;
+}
+
+function getTotalGenerationMW() {
+  return generators.reduce((total, generator) => total + getGeneratorOutput(generator), 0);
+}
+
+function getTotalDemandMW() {
+  return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
 }
 
 function drawText(text, x, y, size, color, weight = "400", align = "left") {
@@ -162,12 +196,14 @@ function drawHeader() {
   drawText("POWER CONTROL", 64, 49, 19, COLORS.text, "700");
   drawText("CITY DISTRIBUTION NETWORK", 286, 39, 10, COLORS.muted, "500");
 
-  drawPanel(817, 22, 119, 32, "#102b2b");
+  const gridOnline = getTotalGenerationMW() > 0;
+  const gridColor = gridOnline ? COLORS.green : COLORS.muted;
+  drawPanel(817, 22, 119, 32, gridOnline ? "#102b2b" : "#202932");
   context.beginPath();
   context.arc(834, 38, 4, 0, Math.PI * 2);
-  context.fillStyle = COLORS.green;
+  context.fillStyle = gridColor;
   context.fill();
-  drawText("GRID ONLINE", 846, 38, 10, COLORS.green, "700");
+  drawText(gridOnline ? "GRID ONLINE" : "GRID OFFLINE", 846, 38, 9, gridColor, "700");
 }
 
 function drawGridBackground() {
@@ -220,15 +256,26 @@ function drawPowerLine(points, color) {
 function drawGenerator(generator) {
   const { x, y, width, height } = generator;
   const centerY = y + height / 2;
-  drawPanel(x, y, width, height, COLORS.panelRaised);
+  const isSelected = generator.id === selectedGeneratorId;
+  drawPanel(x, y, width, height, isSelected ? "#15313e" : COLORS.panelRaised);
+
+  if (isSelected) {
+    context.beginPath();
+    context.roundRect(x + 1, y + 1, width - 2, height - 2, 9);
+    context.strokeStyle = COLORS.cyan;
+    context.lineWidth = 2;
+    context.stroke();
+  }
 
   context.beginPath();
   context.arc(x + 22, centerY, 12, 0, Math.PI * 2);
-  context.fillStyle = generator.color === COLORS.amber
+  context.fillStyle = !generator.active
+    ? "rgba(120, 144, 156, 0.12)"
+    : generator.color === COLORS.amber
     ? "rgba(255, 202, 105, 0.12)"
     : "rgba(67, 217, 255, 0.12)";
   context.fill();
-  context.strokeStyle = generator.color;
+  context.strokeStyle = generator.active ? generator.color : COLORS.muted;
   context.lineWidth = 1.5;
   context.stroke();
 
@@ -240,12 +287,13 @@ function drawGenerator(generator) {
   context.lineTo(x + 27, centerY - 1);
   context.lineTo(x + 22, centerY - 1);
   context.closePath();
-  context.fillStyle = generator.color;
+  context.fillStyle = generator.active ? generator.color : COLORS.muted;
   context.fill();
 
   drawText(generator.label, x + 42, y + 15, 8, COLORS.muted, "600");
   drawText(generator.name, x + 42, y + 31, 10, COLORS.text, "700");
-  drawText(generator.output, x + 42, y + 47, 10, generator.color, "600");
+  const outputColor = generator.active ? generator.color : COLORS.muted;
+  drawText(`${getGeneratorOutput(generator)} MW`, x + 42, y + 47, 10, outputColor, "600");
 }
 
 function drawStorageSprite(object) {
@@ -295,7 +343,7 @@ function drawConsumer(consumer) {
   context.fill();
   drawText(consumer.name, x + 25, y + 17, 9, COLORS.text, "700");
   drawText(consumer.kind, x + 12, y + 39, 8, COLORS.muted, "500");
-  drawText(consumer.load, x + width - 12, y + 39, 9, COLORS.cyan, "600", "right");
+  drawText(`${consumer.demandMW} MW`, x + width - 12, y + 39, 9, COLORS.cyan, "600", "right");
 }
 
 function drawGridMap() {
@@ -305,7 +353,11 @@ function drawGridMap() {
   drawGridBackground();
 
   for (const line of powerLines) {
-    drawPowerLine(line.points, line.color);
+    const source = generators.find(generator => generator.id === line.sourceId);
+    const lineIsUnpowered = (source && getGeneratorOutput(source) === 0)
+      || (line.distribution && getTotalGenerationMW() === 0);
+    const lineColor = lineIsUnpowered ? "#3d515c" : line.color;
+    drawPowerLine(line.points, lineColor);
   }
 
   for (const generator of generators) {
@@ -320,6 +372,13 @@ function drawGridMap() {
 
 function drawDistributionPanel() {
   drawPanel(664, 82, 272, 374);
+  const selectedGenerator = getSelectedGenerator();
+
+  if (selectedGenerator) {
+    drawGeneratorControls(selectedGenerator);
+    return;
+  }
+
   drawText("DISTRIBUTION", 682, 103, 10, COLORS.text, "700");
   drawText("LIVE LOAD", 918, 103, 8, COLORS.muted, "600", "right");
 
@@ -329,7 +388,7 @@ function drawDistributionPanel() {
     drawText(consumer.name, 694, y + 19, 10, COLORS.text, "700");
     drawText("ONLINE", 906, y + 19, 8, COLORS.green, "700", "right");
     drawText(consumer.kind, 694, y + 42, 8, COLORS.muted, "500");
-    drawText(consumer.load, 906, y + 42, 9, COLORS.cyan, "600", "right");
+    drawText(`${consumer.demandMW} MW`, 906, y + 42, 9, COLORS.cyan, "600", "right");
 
     context.beginPath();
     context.roundRect(694, y + 57, 212, 4, 2);
@@ -342,14 +401,80 @@ function drawDistributionPanel() {
   });
 
   drawText("TOTAL DEMAND", 684, 393, 8, COLORS.muted, "600");
-  drawText("70 MW", 916, 393, 13, COLORS.text, "700", "right");
-  drawText("SUPPLIED BY 2 ACTIVE GENERATORS", 684, 421, 8, COLORS.muted, "500");
+  drawText(`${getTotalDemandMW()} MW`, 916, 393, 13, COLORS.text, "700", "right");
+  drawText("SELECT A GENERATOR TO ADJUST OUTPUT", 684, 421, 8, COLORS.cyan, "600");
+}
+
+function drawGeneratorControls(generator) {
+  drawText("GENERATOR CONTROL", 682, 103, 10, COLORS.text, "700");
+  drawText(generator.name, 684, 140, 11, COLORS.text, "700");
+  drawText(generator.label, 684, 160, 8, COLORS.muted, "600");
+
+  drawPanel(812, 125, 106, 28, generator.active ? "#102b2b" : "#282b30");
+  context.beginPath();
+  context.arc(825, 139, 3, 0, Math.PI * 2);
+  context.fillStyle = generator.active ? COLORS.green : COLORS.muted;
+  context.fill();
+  drawText(generator.active ? "ACTIVE" : "INACTIVE", 835, 139, 8,
+    generator.active ? COLORS.green : COLORS.muted, "700");
+
+  drawPanel(682, 180, 236, 40, generator.active ? "#382c1b" : "#10332a");
+  drawText(
+    generator.active ? "DEACTIVATE GENERATOR" : "ACTIVATE GENERATOR",
+    800,
+    200,
+    10,
+    generator.active ? COLORS.amber : COLORS.green,
+    "700",
+    "center"
+  );
+
+  drawText("SET OUTPUT", 694, 244, 8, COLORS.muted, "600");
+  drawText(`${generator.outputMW} MW`, 906, 244, 11, COLORS.text, "700", "right");
+
+  const sliderX = OUTPUT_SLIDER_BOUNDS.x;
+  const sliderY = OUTPUT_SLIDER_BOUNDS.y + OUTPUT_SLIDER_BOUNDS.height / 2;
+  const ratio = generator.outputMW / generator.maxOutputMW;
+  context.beginPath();
+  context.roundRect(sliderX, sliderY - 2, OUTPUT_SLIDER_BOUNDS.width, 4, 2);
+  context.fillStyle = "#203743";
+  context.fill();
+  context.beginPath();
+  context.roundRect(sliderX, sliderY - 2, OUTPUT_SLIDER_BOUNDS.width * ratio, 4, 2);
+  context.fillStyle = generator.color;
+  context.fill();
+  context.beginPath();
+  context.arc(sliderX + OUTPUT_SLIDER_BOUNDS.width * ratio, sliderY, 7, 0, Math.PI * 2);
+  context.fillStyle = COLORS.text;
+  context.fill();
+  context.strokeStyle = generator.color;
+  context.lineWidth = 2;
+  context.stroke();
+
+  drawText("0 MW", sliderX, 287, 8, COLORS.muted, "500");
+  drawText(`${generator.maxOutputMW} MW MAX`, sliderX + OUTPUT_SLIDER_BOUNDS.width, 287,
+    8, COLORS.muted, "500", "right");
+
+  context.strokeStyle = COLORS.border;
+  context.beginPath();
+  context.moveTo(684, 307);
+  context.lineTo(916, 307);
+  context.stroke();
+  drawText("MAX OUTPUT", 684, 330, 8, COLORS.muted, "600");
+  drawText(`${generator.maxOutputMW} MW`, 916, 330, 9, COLORS.text, "600", "right");
+  drawText("CURRENT DELIVERY", 684, 358, 8, COLORS.muted, "600");
+  drawText(`${getGeneratorOutput(generator)} MW`, 916, 358, 9,
+    generator.active ? generator.color : COLORS.muted, "700", "right");
+  drawText("DRAG THE SLIDER TO SET OUTPUT", 684, 421, 8, COLORS.cyan, "600");
 }
 
 function drawStatusBar() {
+  const netCapacityMW = getTotalGenerationMW() - getTotalDemandMW();
+  const hasShortfall = netCapacityMW < 0;
   drawPanel(24, 470, 912, 50, "#0c1a24");
   drawText("SYSTEM STATUS", 42, 487, 8, COLORS.muted, "600");
-  drawText("STABLE", 42, 505, 11, COLORS.green, "700");
+  drawText(hasShortfall ? "CAPACITY SHORTFALL" : "STABLE", 42, 505, 11,
+    hasShortfall ? COLORS.amber : COLORS.green, "700");
 
   context.strokeStyle = COLORS.border;
   context.beginPath();
@@ -363,11 +488,76 @@ function drawStatusBar() {
 
   drawText("GRID FREQUENCY", 194, 487, 8, COLORS.muted, "600");
   drawText("60.0 Hz", 194, 505, 11, COLORS.text, "700");
-  drawText("AVAILABLE CAPACITY", 410, 487, 8, COLORS.muted, "600");
-  drawText("15 MW", 410, 505, 11, COLORS.text, "700");
+  drawText(hasShortfall ? "CAPACITY DEFICIT" : "AVAILABLE CAPACITY", 410, 487, 8, COLORS.muted, "600");
+  drawText(`${netCapacityMW} MW`, 410, 505, 11, hasShortfall ? COLORS.amber : COLORS.text, "700");
   drawText("NETWORK", 628, 487, 8, COLORS.muted, "600");
   drawText("6 NODES CONNECTED", 628, 505, 10, COLORS.cyan, "700");
   drawText("SHIFT A  ·  08:00", 916, 497, 9, COLORS.muted, "600", "right");
+}
+
+function getCanvasPoint(event) {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) {
+    return null;
+  }
+
+  return {
+    x: (event.clientX - rect.left) * GAME_WIDTH / rect.width,
+    y: (event.clientY - rect.top) * GAME_HEIGHT / rect.height
+  };
+}
+
+function setGeneratorOutputFromPoint(generator, pointX) {
+  const ratio = Math.max(0, Math.min(
+    1,
+    (pointX - OUTPUT_SLIDER_BOUNDS.x) / OUTPUT_SLIDER_BOUNDS.width
+  ));
+  generator.outputMW = Math.round(generator.maxOutputMW * ratio);
+}
+
+function handlePointerDown(event) {
+  if (event.pointerType === "mouse" && event.button !== 0) {
+    return;
+  }
+
+  const point = getCanvasPoint(event);
+  if (!point) {
+    return;
+  }
+
+  const selectedGenerator = getSelectedGenerator();
+  if (selectedGenerator && pointInBounds(point.x, point.y, CONTROL_BUTTON_BOUNDS)) {
+    selectedGenerator.active = !selectedGenerator.active;
+  } else if (selectedGenerator && pointInBounds(point.x, point.y, OUTPUT_SLIDER_BOUNDS)) {
+    draggingOutputSlider = true;
+    setGeneratorOutputFromPoint(selectedGenerator, point.x);
+    canvas.setPointerCapture(event.pointerId);
+  } else {
+    const clickedGenerator = generators.find(generator =>
+      pointInBounds(point.x, point.y, generator.collisionBounds)
+    );
+    selectedGeneratorId = clickedGenerator ? clickedGenerator.id : null;
+  }
+
+  event.preventDefault();
+  render();
+}
+
+function handlePointerMove(event) {
+  if (!draggingOutputSlider) {
+    return;
+  }
+
+  const point = getCanvasPoint(event);
+  const selectedGenerator = getSelectedGenerator();
+  if (point && selectedGenerator) {
+    setGeneratorOutputFromPoint(selectedGenerator, point.x);
+    render();
+  }
+}
+
+function stopDraggingOutput() {
+  draggingOutputSlider = false;
 }
 
 function update() {}
@@ -394,5 +584,9 @@ function gameLoop(timestamp) {
 }
 
 window.addEventListener("resize", resizeCanvas);
+canvas.addEventListener("pointerdown", handlePointerDown);
+canvas.addEventListener("pointermove", handlePointerMove);
+canvas.addEventListener("pointerup", stopDraggingOutput);
+canvas.addEventListener("pointercancel", stopDraggingOutput);
 resizeCanvas();
 window.requestAnimationFrame(gameLoop);

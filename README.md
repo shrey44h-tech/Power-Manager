@@ -10,4 +10,7 @@ adjusts its rendering resolution for high-density displays.
 The animation loop in `main.js` uses `requestAnimationFrame` and passes a
 delta-time value to `update()` for game state logic.
 Grid sprites are positioned as fixed-size game objects; each has a 4 px inset
-rectangular `collisionBounds` hitbox for future interaction and collision logic.
+rectangular `collisionBounds` hitbox for pointer selection and collision checks.
+
+Click a generator on the map to open its controls. Use the button to activate or
+deactivate it, and drag the output slider to change its generation level.
