@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Power Manager Logic Tests</title>
+    <style>
+      body {
+        margin: 2rem;
+        color: #f3f6f8;
+        background: #101820;
+        font: 16px/1.5 system-ui, sans-serif;
+      }
+
+      pre {
+        white-space: pre-wrap;
+      }
+
+      canvas {
+        position: fixed;
+        left: -10000px;
+        top: 0;
+      }
+    </style>
+    <script src="main.js" defer></script>
+    <script src="tests.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Power Manager Logic Tests</h1>
+      <pre id="test-results" aria-live="polite">Running tests...</pre>
+    </main>
+    <canvas id="game-canvas" aria-hidden="true"></canvas>
+  </body>
+</html>

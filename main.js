@@ -7,7 +7,6 @@ const IMBALANCE_FAILURE_SECONDS = 60;
 const BALANCED_LEVEL_POINTS = 100;
 const DUAL_TARGET_POINTS_PER_SECOND = 10;
 const PRECISION_BONUS_POINTS = 25;
-const PRECISION_BONUS_GENERATION_MW = 54;
 const PEAK_START_DELAY_SECONDS = 30;
 const PEAK_BALANCE_DURATION_SECONDS = 20;
 const SUCCESS_EFFECT_SECONDS = 1.2;
@@ -160,11 +159,7 @@ const consumers = [
     name: "NORTH DISTRICT",
     kind: "RESIDENTIAL",
     priorityTarget: "A",
-    normalDemandMW: 12,
-    peakDemandMW: 13,
     acceptablePowerRange: { minimumMW: 10, maximumMW: 12 },
-    normalAcceptablePowerRange: { minimumMW: 10, maximumMW: 12 },
-    peakAcceptablePowerRange: { minimumMW: 11, maximumMW: 13 },
     demandMW: 12
   }),
   createGameObject("consumer", 500, 204, 140, 56, {
@@ -172,11 +167,7 @@ const consumers = [
     name: "EAST CLINIC",
     kind: "PUBLIC SERVICES",
     priorityTarget: "B",
-    normalDemandMW: 10,
-    peakDemandMW: 10,
     acceptablePowerRange: { minimumMW: 8, maximumMW: 10 },
-    normalAcceptablePowerRange: { minimumMW: 8, maximumMW: 10 },
-    peakAcceptablePowerRange: { minimumMW: 9, maximumMW: 10 },
     demandMW: 10
   }),
   createGameObject("consumer", 500, 288, 140, 56, {
@@ -191,6 +182,55 @@ const consumers = [
     kind: "INDUSTRIAL",
     demandMW: 14
   })
+];
+
+const LEVEL_CONFIGURATIONS = [
+  {
+    difficulty: "EASY",
+    generators: {
+      hydro: { normalTargetMW: 32, peakTargetMW: 32, maxOutputMW: 32 },
+      wind: { normalTargetMW: 22, peakTargetMW: 23, maxOutputMW: 30 }
+    },
+    consumers: {
+      north: {
+        normalDemandMW: 12,
+        peakDemandMW: 13,
+        normalRange: { minimumMW: 10, maximumMW: 12 },
+        peakRange: { minimumMW: 11, maximumMW: 13 }
+      },
+      east: {
+        normalDemandMW: 10,
+        peakDemandMW: 10,
+        normalRange: { minimumMW: 8, maximumMW: 10 },
+        peakRange: { minimumMW: 9, maximumMW: 10 }
+      },
+      south: { normalDemandMW: 18, peakDemandMW: 18 },
+      west: { normalDemandMW: 14, peakDemandMW: 14 }
+    }
+  },
+  {
+    difficulty: "EASY",
+    generators: {
+      hydro: { normalTargetMW: 32, peakTargetMW: 32, maxOutputMW: 32 },
+      wind: { normalTargetMW: 23, peakTargetMW: 24, maxOutputMW: 31 }
+    },
+    consumers: {
+      north: {
+        normalDemandMW: 13,
+        peakDemandMW: 13,
+        normalRange: { minimumMW: 11, maximumMW: 13 },
+        peakRange: { minimumMW: 12, maximumMW: 13 }
+      },
+      east: {
+        normalDemandMW: 10,
+        peakDemandMW: 10,
+        normalRange: { minimumMW: 9, maximumMW: 10 },
+        peakRange: { minimumMW: 9, maximumMW: 10 }
+      },
+      south: { normalDemandMW: 18, peakDemandMW: 19 },
+      west: { normalDemandMW: 14, peakDemandMW: 14 }
+    }
+  }
 ];
 
 const JUNCTION_ID = "distribution-junction";
@@ -539,24 +579,43 @@ function awardPoints(points) {
   }
 }
 
+function getCurrentLevelConfiguration() {
+  const configuration = LEVEL_CONFIGURATIONS[currentLevel - 1];
+  if (!configuration) {
+    throw new Error(`No configuration is defined for level ${currentLevel}.`);
+  }
+  return configuration;
+}
+
 function setPeakHourActive(active) {
+  const configuration = getCurrentLevelConfiguration();
   peakHourActive = active;
   for (const generator of generators) {
+    const levelGenerator = configuration.generators[generator.id];
+    if (!levelGenerator) {
+      throw new Error(`Level ${currentLevel} has no configuration for "${generator.id}".`);
+    }
+    generator.normalTargetOutputMW = levelGenerator.normalTargetMW;
+    generator.peakTargetOutputMW = levelGenerator.peakTargetMW;
+    generator.maxOutputMW = levelGenerator.maxOutputMW;
     generator.targetOutputMW = active
-      ? generator.peakTargetOutputMW
-      : generator.normalTargetOutputMW;
+      ? levelGenerator.peakTargetMW
+      : levelGenerator.normalTargetMW;
   }
   for (const consumer of consumers) {
-    if (consumer.peakDemandMW === undefined) {
-      continue;
+    const levelConsumer = configuration.consumers[consumer.id];
+    if (!levelConsumer) {
+      throw new Error(`Level ${currentLevel} has no configuration for "${consumer.id}".`);
     }
     consumer.demandMW = active
-      ? consumer.peakDemandMW
-      : consumer.normalDemandMW;
+      ? levelConsumer.peakDemandMW
+      : levelConsumer.normalDemandMW;
     const acceptablePowerRange = active
-      ? consumer.peakAcceptablePowerRange
-      : consumer.normalAcceptablePowerRange;
-    consumer.acceptablePowerRange = { ...acceptablePowerRange };
+      ? levelConsumer.peakRange
+      : levelConsumer.normalRange;
+    if (acceptablePowerRange) {
+      consumer.acceptablePowerRange = { ...acceptablePowerRange };
+    }
   }
   if (active) {
     peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
@@ -747,9 +806,13 @@ function updatePerformance(deltaSeconds, distribution) {
     rewardedTargetStreakSeconds = 0;
   }
 
-  const preciseGeneration = getTotalGenerationMW() === PRECISION_BONUS_GENERATION_MW
+  const levelGenerators = getCurrentLevelConfiguration().generators;
+  const normalGenerationMW = generators.reduce((total, generator) =>
+    total + levelGenerators[generator.id].normalTargetMW, 0);
+  const preciseGeneration = getTotalGenerationMW() === normalGenerationMW
     && generators.every(generator =>
-      generator.active && generator.outputMW === generator.normalTargetOutputMW
+      generator.active
+      && generator.outputMW === levelGenerators[generator.id].normalTargetMW
     );
   if (!precisionBonusAwarded && preciseGeneration) {
     precisionBonusAwarded = true;
@@ -1248,7 +1311,7 @@ function getLevelProgress(distribution) {
   if (inactiveGenerator) {
     const selectedGenerator = getSelectedGenerator();
     return {
-      step: "STEP 1 OF 3",
+      step: "STEP 1 OF 2",
       instruction: !selectedGenerator
         ? "SELECT AND ACTIVATE BOTH GENERATORS"
         : !selectedGenerator.active
@@ -1263,7 +1326,7 @@ function getLevelProgress(distribution) {
   );
   if (hasBlockedConsumer) {
     return {
-      step: "STEP 2 OF 3",
+      step: "STEP 1 OF 2",
       instruction: connections.some(connection => connection.blocked)
         ? "RESTORE BLOCKED ROUTES"
         : "WAIT FOR HAZARD TO CLEAR",
@@ -1288,7 +1351,7 @@ function getLevelProgress(distribution) {
           ? `REDUCE OUTPUT TO ${demandMW} MW`
           : "CHECK CONSUMER CONNECTIONS";
     return {
-      step: "STEP 3 OF 3",
+      step: "STEP 2 OF 2",
       instruction,
       color: COLORS.cyan
     };
@@ -1296,22 +1359,22 @@ function getLevelProgress(distribution) {
 
   if (!peakHourActive) {
     return {
-      step: `PEAK IN ${Math.ceil(peakCountdownSeconds)}s`,
-      instruction: "PREPARE FOR PEAK DEMAND",
+      step: "STEP 2 OF 2",
+      instruction: `PEAK IN ${Math.ceil(peakCountdownSeconds)}s · PREPARE`,
       color: COLORS.amber
     };
   }
 
   if (peakBalanceSecondsRemaining > 0) {
     return {
-      step: "PEAK HOLD",
-      instruction: `MAINTAIN BALANCE FOR ${Math.ceil(peakBalanceSecondsRemaining)}s`,
+      step: "STEP 2 OF 2",
+      instruction: `HOLD BALANCE ${Math.ceil(peakBalanceSecondsRemaining)}s`,
       color: COLORS.amber
     };
   }
 
   return {
-    step: "LEVEL COMPLETE",
+    step: "STEP 2 OF 2",
     instruction: "PEAK BALANCE MAINTAINED",
     color: COLORS.green
   };
@@ -1366,6 +1429,7 @@ function drawBackground() {
 }
 
 function drawHeader(progress, hazardWarnings, interferedConnections) {
+  const levelConfiguration = getCurrentLevelConfiguration();
   context.save();
   context.translate(35, 25);
   context.fillStyle = COLORS.cyan;
@@ -1385,7 +1449,7 @@ function drawHeader(progress, hazardWarnings, interferedConnections) {
   const progressColor = gameState === GAME_STATES.COMPLETED
     ? COLORS.green
     : COLORS.muted;
-  drawText(`LEVEL ${String(currentLevel).padStart(2, "0")} | ${progress.step}: ${progress.instruction}`,
+  drawText(`LEVEL ${String(currentLevel).padStart(2, "0")} · ${levelConfiguration.difficulty} | ${progress.step}: ${progress.instruction}`,
     286, 39, 11, progressColor, "500");
 
   const nextHazardWarning = Array.from(hazardWarnings.values())
@@ -2251,7 +2315,7 @@ function adjustGeneratorOutput(generator, adjustmentMW) {
   }
 }
 
-function resetLevel() {
+function resetLevel(preserveRunMetrics = false) {
   setPeakHourActive(false);
   peakCountdownSeconds = PEAK_START_DELAY_SECONDS;
   peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
@@ -2278,13 +2342,15 @@ function resetLevel() {
   draggingOutputSlider = false;
   imbalanceTimerStarted = false;
   imbalanceSeconds = 0;
-  currentScore = 0;
   dualTargetStreakSeconds = 0;
-  longestDualTargetStreakSeconds = 0;
   rewardedTargetStreakSeconds = 0;
-  precisionBonusAwarded = false;
-  precisionBonusCount = 0;
-  balanceCompletions = 0;
+  if (!preserveRunMetrics) {
+    currentScore = 0;
+    longestDualTargetStreakSeconds = 0;
+    precisionBonusAwarded = false;
+    precisionBonusCount = 0;
+    balanceCompletions = 0;
+  }
   animationTime = 0;
   previousPowerFlowActive = false;
   previousGridWarning = null;
@@ -2302,6 +2368,16 @@ function restartLevel() {
   resetLevel();
   transitionGameState(GAME_STATES.PLAYING);
   playFeedbackSound(620);
+}
+
+function advanceLevel() {
+  if (currentLevel >= LEVEL_CONFIGURATIONS.length) {
+    throw new Error("Cannot advance beyond the final level.");
+  }
+  currentLevel += 1;
+  resetLevel(true);
+  transitionGameState(GAME_STATES.PLAYING);
+  playFeedbackSound(760);
 }
 
 function handlePointerDown(event) {
@@ -2327,6 +2403,15 @@ function handlePointerDown(event) {
     } else if ((gameState === GAME_STATES.COMPLETED
       || gameState === GAME_STATES.FAILED)
       && pointInBounds(point.x, point.y, PRIMARY_OVERLAY_BUTTON_BOUNDS)) {
+      if (gameState === GAME_STATES.COMPLETED
+        && currentLevel < LEVEL_CONFIGURATIONS.length) {
+        advanceLevel();
+      } else {
+        restartLevel();
+      }
+    } else if (gameState === GAME_STATES.COMPLETED
+      && currentLevel < LEVEL_CONFIGURATIONS.length
+      && pointInBounds(point.x, point.y, SECONDARY_OVERLAY_BUTTON_BOUNDS)) {
       restartLevel();
     }
     event.preventDefault();
@@ -2427,7 +2512,12 @@ function handleKeyDown(event) {
     transitionGameState(GAME_STATES.PLAYING);
   } else if (activationKey
     && (gameState === GAME_STATES.COMPLETED || gameState === GAME_STATES.FAILED)) {
-    restartLevel();
+    if (gameState === GAME_STATES.COMPLETED
+      && currentLevel < LEVEL_CONFIGURATIONS.length) {
+      advanceLevel();
+    } else {
+      restartLevel();
+    }
   } else {
     handled = false;
   }
@@ -2507,13 +2597,20 @@ function drawStateOverlay() {
   let thirdMessage;
   let primaryLabel;
   let accent = COLORS.cyan;
-  const showSecondaryButton = gameState === GAME_STATES.PAUSED;
+  const canAdvance = gameState === GAME_STATES.COMPLETED
+    && currentLevel < LEVEL_CONFIGURATIONS.length;
+  const showSecondaryButton = gameState === GAME_STATES.PAUSED || canAdvance;
+  const levelConfiguration = getCurrentLevelConfiguration();
 
   if (gameState === GAME_STATES.START) {
     title = `LEVEL ${String(currentLevel).padStart(2, "0")}`;
-    firstMessage = "ACTIVATE BOTH GENERATORS";
-    secondMessage = "BALANCE ALL LOADS AND TARGETS; PEAK IN 30s";
-    thirdMessage = `BEST SCORE ${bestScore}`;
+    firstMessage = currentLevel === 1
+      ? "LEARN THE GRID IN TWO STEPS"
+      : "KEEP BOTH PRIORITY TARGETS IN RANGE";
+    secondMessage = currentLevel === 1
+      ? "ACTIVATE GENERATORS, RESTORE FEED, THEN BALANCE"
+      : "WATCH BOTH MOVING HAZARDS AND PEAK DEMAND";
+    thirdMessage = `${levelConfiguration.difficulty} · BEST SCORE ${bestScore}`;
     primaryLabel = "START LEVEL";
   } else if (gameState === GAME_STATES.PAUSED) {
     title = "PAUSED";
@@ -2523,11 +2620,11 @@ function drawStateOverlay() {
     primaryLabel = "RESUME";
     accent = COLORS.amber;
   } else if (gameState === GAME_STATES.COMPLETED) {
-    title = "LEVEL COMPLETE";
+    title = canAdvance ? "LEVEL COMPLETE" : "CAMPAIGN COMPLETE";
     firstMessage = "BOTH TARGETS WITHIN RANGE";
     secondMessage = `ALL LOADS SUPPLIED AT ${getTotalDemandMW()} MW · PEAK HELD ${PEAK_BALANCE_DURATION_SECONDS}s`;
     thirdMessage = `SCORE ${currentScore} · BEST ${bestScore} · STREAK ${Math.floor(longestDualTargetStreakSeconds)}s · PREC ${precisionBonusCount} · CLEARS ${balanceCompletions}`;
-    primaryLabel = "RESTART LEVEL";
+    primaryLabel = canAdvance ? "NEXT LEVEL" : "PLAY AGAIN";
     accent = COLORS.green;
   } else {
     title = "GRID IMBALANCE";
@@ -2576,7 +2673,7 @@ function drawStateOverlay() {
     drawPanel(SECONDARY_OVERLAY_BUTTON_BOUNDS.x, SECONDARY_OVERLAY_BUTTON_BOUNDS.y,
       SECONDARY_OVERLAY_BUTTON_BOUNDS.width, SECONDARY_OVERLAY_BUTTON_BOUNDS.height,
       "#282b30");
-    drawText("RESTART LEVEL", GAME_WIDTH / 2,
+    drawText(gameState === GAME_STATES.PAUSED ? "RESTART LEVEL" : "REPLAY LEVEL", GAME_WIDTH / 2,
       SECONDARY_OVERLAY_BUTTON_BOUNDS.y + SECONDARY_OVERLAY_BUTTON_BOUNDS.height / 2,
       9, COLORS.text, "700", "center");
   }

@@ -3,9 +3,9 @@
 ## Run
 
 Open `index.html` in a modern browser to launch the single-screen power control
-room. Its grid map, generators, distribution lines, and consumer zones are laid
-out on a 960 × 540 logical canvas that scales to fit the browser window and
-adjusts its rendering resolution for high-density displays.
+room. Play through two Easy levels on the 960 × 540 logical canvas, which scales
+to fit the browser window and adjusts its rendering resolution for high-density
+displays.
 
 The animation loop in `main.js` uses `requestAnimationFrame` and passes a
 delta-time value to `update()` for game state logic.
@@ -13,7 +13,8 @@ The game opens in its start state; click **Start Level** or press Enter/Space to
 During play, click **Pause** or press P/Escape to pause. Pausing freezes hazards,
 flow and generator animations, target indicators, and the imbalance and peak
 timers without resetting generator outputs, demand, or level progress. Resume
-to continue; completed and failed states offer a level restart.
+to continue. Completing Level 01 advances to Level 02; retrying a level resets
+the current run score and metrics.
 Grid sprites are positioned as fixed-size game objects; each has a 4 px inset
 rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 
@@ -47,27 +48,26 @@ generation is balanced but an individual generator is off target.
 ## Scoring
 
 Earn 10 points for each continuous second that both priority targets stay in
-range, 25 points once per run for exact 54 MW generation with River Hydro at
-32 MW and Wind Farm at its normal 22 MW target, and 100 points for completing
-the fully balanced level. The score HUD also tracks the current and longest
-dual-target streak, precision bonuses, and level clears. The best score is
-saved in browser storage; restarting a level resets the run score but
-preserves the best.
+range, 25 points once per run for exact generation at the current level's normal
+generator targets, and 100 points for completing a level. The score HUD also
+tracks the current and longest dual-target streak, precision bonuses, and level
+clears. The best score is saved in browser storage. Advancing to Level 02
+carries the run score and metrics forward; retrying resets them but preserves
+the best score.
 
 ## Peak Hour
 
-A 30-second countdown starts when play begins. At peak hour, total demand rises
-to 55 MW: North District requires 13 MW and accepts 11–13 MW, while East
-Clinic's 10 MW demand remains the same but its acceptable range tightens to
-9–10 MW. Generator targets update to River Hydro 32 MW and Wind Farm 23 MW.
-These live demand and target values are reflected in the HUD.
+A 30-second countdown starts when each level begins. At peak hour, that level's
+demand and priority-target ranges rise to their peak values, and generator
+targets update to match. These live demand and target values are reflected in
+the HUD.
 
 To complete the level, keep the full grid balanced for 20 seconds during peak
 hour. The hold timer only counts down while all demand is delivered, generation
 matches demand and both generators are on their current targets, and both
 priority targets are in range. It pauses when balance is lost and resumes when
 restored; pausing the game also freezes the peak schedule and hold timer. The
-existing 60-second continuous imbalance failure rule still applies.
+existing 60-second continuous imbalance recovery window still applies.
 
 Generator feeds connect to the city hub, then branch to each consumer. Click a
 grid route to block or restore it; blocked routes are dashed red and cannot
@@ -90,22 +90,45 @@ return generators to their current phase targets once the hazard clears.
 
 ## Level 01
 
-Level 01 starts with River Hydro offline at 30 MW and Wind Farm offline at
-20 MW. Set River Hydro to **32 MW** and Wind Farm to **22 MW**. The North
-District, East Clinic, South Quarter, and West Industrial
-require 12 MW, 10 MW, 18 MW, and 14 MW respectively, for a total demand of
-54 MW. Activate both generators and restore the blocked East Clinic feed.
-North District (Target A) and East Clinic (Target B) must both remain in their
-acceptable ranges (10–12 MW and 8–10 MW) simultaneously, along with the
-remaining loads, to balance the grid.
+Level 01 is an Easy, two-step tutorial. Step 1 is to activate both generators
+and restore the blocked East Clinic feed. Step 2 is to balance generation and
+demand while keeping both priority targets in range.
+
+River Hydro starts offline at 30 MW and Wind Farm at 20 MW. Set them to **32 MW**
+and **22 MW**. North District, East Clinic, South Quarter, and West Industrial
+require 12 MW, 10 MW, 18 MW, and 14 MW respectively, for 54 MW total demand.
+Targets A and B accept 10–12 MW and 8–10 MW. At peak, demand rises to 55 MW:
+North District requires 13 MW and accepts 11–13 MW, while East Clinic remains
+at 10 MW with a 9–10 MW range. Peak generator targets are 32 MW and 23 MW.
 The HUD shows a separate live status and delivered-power range for each target.
-Three fixed obstacles mark blocked areas without overlapping interactive
-objects or power routes.
+
+## Level 02
+
+Level 02 is also classified Easy and reuses the same grid and two predictable
+moving hazards. Normal demand is 55 MW: North District 13 MW, East Clinic
+10 MW, South Quarter 18 MW, and West Industrial 14 MW. Set River Hydro to
+**32 MW** and Wind Farm to **23 MW**. Target A accepts 11–13 MW and Target B
+accepts 9–10 MW. At peak, South Quarter demand increases to 19 MW (56 MW total);
+the target ranges tighten to 12–13 MW for A and remain 9–10 MW. Peak generator
+targets are 32 MW and 24 MW.
+
+Both levels remain solvable at maximum generator output during simultaneous
+hazard interference. Hazards provide a two-second warning, and the 60-second
+continuous imbalance recovery window and 20-second peak balance hold are kept
+the same to preserve the Easy classification.
 
 The planned shortage at the start does not count toward failure. After either
 generator is first activated, a 60-second continuous imbalance timer starts
 for a supply shortage, excess generation, or generator output off target. It
 resets only when both setpoints are correct, every consumer is served, and
-both targets are in range. Meeting all these conditions completes the level.
-Completion and failure each display a **Retry Level** button, which restores
-both generator setpoints and the blocked East Clinic feed.
+both targets are in range. Keep that balance through the 20-second peak hold to
+complete each level. The Level 01 completion screen offers **Next Level** and
+**Replay Level**; the final level offers a replay.
+
+## Logic tests
+
+Open `tests.html` in a modern browser to run the standalone logic checks. The
+suite exhaustively checks more than 30,000 generator activation/output,
+demand-phase, and clinic-route combinations, verifies the two-step tutorial
+and level transitions, and simulates both hazards together through each
+level's peak demand.
