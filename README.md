@@ -15,8 +15,8 @@ rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, and drag the output slider to change its generation level.
 The status bar tracks total generated power and net generation-demand balance.
-Generators show as generating, standby, or offline based on their current state
-and output.
+Generator cards show RUN, IDLE, or OFF at a glance; the selected generator's
+controls panel displays its full operating status.
 Consumer zones are shown as building sprites with individual MW requirements.
 Total electricity demand is summed from those requirements and remains visible
 in the HUD while generator controls are open.

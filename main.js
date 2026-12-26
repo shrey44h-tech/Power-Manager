@@ -226,14 +226,14 @@ function getGeneratorOutput(generator) {
 
 function getGeneratorStatus(generator) {
   if (!generator.active) {
-    return { label: "OFFLINE", color: COLORS.muted };
+    return { label: "OFFLINE", shortLabel: "OFF", color: COLORS.muted };
   }
 
   if (generator.outputMW === 0) {
-    return { label: "STANDBY", color: COLORS.amber };
+    return { label: "STANDBY", shortLabel: "IDLE", color: COLORS.amber };
   }
 
-  return { label: "GENERATING", color: COLORS.green };
+  return { label: "GENERATING", shortLabel: "RUN", color: COLORS.green };
 }
 
 function getTotalGenerationMW() {
@@ -533,6 +533,8 @@ function drawGenerator(generator) {
   context.fill();
 
   drawText(generator.label, x + 42, y + 15, 8, COLORS.muted, "600");
+  drawText(status.shortLabel, x + width - 8, y + 15, 7,
+    status.color, "700", "right");
   drawText(generator.name, x + 42, y + 31, 10, COLORS.text, "700");
   const outputColor = isGenerating ? generator.color : status.color;
   drawText(`${getGeneratorOutput(generator)} MW`, x + 42, y + 47, 10, outputColor, "600");
@@ -671,7 +673,8 @@ function drawConsumer(consumer, delivery) {
 function drawGridMap(distribution) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 10, COLORS.text, "700");
-  drawText("CLICK GRID ROUTE TO BLOCK / RESTORE", 632, 103, 8, COLORS.muted, "600", "right");
+  drawText("SELECT GENERATOR FOR CONTROLS | CLICK LINE TO BLOCK/RESTORE",
+    632, 103, 8, COLORS.muted, "600", "right");
   drawGridBackground();
 
   for (const connection of connections) {
@@ -835,7 +838,7 @@ function drawStatusBar(distribution) {
 
   drawText("TOTAL GENERATED", 194, 487, 8, COLORS.muted, "600");
   drawText(`${getTotalGenerationMW()} MW`, 194, 505, 11, COLORS.text, "700");
-  drawText("GENERATION - DEMAND", 410, 487, 8, COLORS.muted, "600");
+  drawText("POWER BALANCE", 410, 487, 8, COLORS.muted, "600");
   drawText(balanceText, 410, 505, 11, gridStatus.color, "700");
   drawText("TOTAL DEMAND", 628, 487, 8, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 628, 505, 11, COLORS.text, "700");
