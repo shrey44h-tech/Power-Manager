@@ -138,6 +138,47 @@ const connections = [
   }
 ];
 
+const obstacles = [
+  createGameObject("obstacle", 268, 198, 28, 28, {
+    id: "north-cooling-tower",
+    kind: "COOLING TOWER"
+  }),
+  createGameObject("obstacle", 268, 300, 30, 28, {
+    id: "south-rocks",
+    kind: "ROCK FORMATION"
+  }),
+  createGameObject("obstacle", 456, 196, 28, 28, {
+    id: "east-tower",
+    kind: "RESTRICTED TOWER"
+  })
+];
+
+const interactiveObjects = [
+  ...generators,
+  storage,
+  distributionHub,
+  ...consumers
+];
+
+function boundsOverlap(first, second) {
+  return first.x < second.x + second.width
+    && first.x + first.width > second.x
+    && first.y < second.y + second.height
+    && first.y + first.height > second.y;
+}
+
+function validateObstaclePlacements() {
+  for (const obstacle of obstacles) {
+    for (const object of interactiveObjects) {
+      if (boundsOverlap(obstacle.collisionBounds, object.collisionBounds)) {
+        throw new Error(`Obstacle "${obstacle.id}" overlaps "${object.id || object.name}".`);
+      }
+    }
+  }
+}
+
+validateObstaclePlacements();
+
 const CONTROL_BUTTON_BOUNDS = { x: 682, y: 180, width: 236, height: 40 };
 const OUTPUT_SLIDER_BOUNDS = { x: 694, y: 258, width: 212, height: 20 };
 let selectedGeneratorId = null;
@@ -203,6 +244,59 @@ function getTotalDemandMW() {
   return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
 }
 
+function segmentIntersectsBounds(start, end, bounds) {
+  const deltaX = end[0] - start[0];
+  const deltaY = end[1] - start[1];
+  const p = [-deltaX, deltaX, -deltaY, deltaY];
+  const q = [
+    start[0] - bounds.x,
+    bounds.x + bounds.width - start[0],
+    start[1] - bounds.y,
+    bounds.y + bounds.height - start[1]
+  ];
+  let minimum = 0;
+  let maximum = 1;
+
+  for (let index = 0; index < p.length; index += 1) {
+    if (p[index] === 0) {
+      if (q[index] < 0) {
+        return false;
+      }
+      continue;
+    }
+
+    const ratio = q[index] / p[index];
+    if (p[index] < 0) {
+      minimum = Math.max(minimum, ratio);
+    } else {
+      maximum = Math.min(maximum, ratio);
+    }
+    if (minimum > maximum) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function connectionIntersectsObstacle(connection, obstacle) {
+  for (let index = 1; index < connection.points.length; index += 1) {
+    if (segmentIntersectsBounds(
+      connection.points[index - 1],
+      connection.points[index],
+      obstacle.collisionBounds
+    )) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isConnectionBlocked(connection) {
+  return connection.blocked
+    || obstacles.some(obstacle => connectionIntersectsObstacle(connection, obstacle));
+}
+
 function findUnblockedPath(from, to) {
   const pending = [{ node: from, path: [] }];
   const visited = new Set([from]);
@@ -214,7 +308,9 @@ function findUnblockedPath(from, to) {
     }
 
     for (const connection of connections) {
-      if (connection.blocked || connection.from !== current.node || visited.has(connection.to)) {
+      if (isConnectionBlocked(connection)
+        || connection.from !== current.node
+        || visited.has(connection.to)) {
         continue;
       }
 
@@ -478,6 +574,20 @@ function drawDistributionSprite(object) {
   drawText(object.name, x + width / 2, y + 58, 8, COLORS.cyan, "700", "center");
 }
 
+function drawObstacle(obstacle) {
+  const { x, y, width, height } = obstacle;
+  drawPanel(x, y, width, height, "#202a32");
+  context.strokeStyle = "#6f5660";
+  context.lineWidth = 1;
+  context.beginPath();
+  context.moveTo(x + 6, y + 6);
+  context.lineTo(x + width - 6, y + height - 6);
+  context.moveTo(x + width - 6, y + 6);
+  context.lineTo(x + 6, y + height - 6);
+  context.stroke();
+  drawText("!", x + width / 2, y + height / 2, 13, COLORS.amber, "700", "center");
+}
+
 function drawBuildingSprite(consumer) {
   const x = consumer.x + 6;
   const y = consumer.y + 12;
@@ -567,9 +677,13 @@ function drawGridMap(distribution) {
   for (const connection of connections) {
     const hasFlow = distribution.flowByConnection[connection.id] > 0;
     const lineColor = hasFlow ? connection.color : COLORS.muted;
-    drawPowerLine(connection.points, lineColor, connection.blocked);
+    drawPowerLine(connection.points, lineColor, isConnectionBlocked(connection));
   }
   drawPowerLine([[346, 190], [346, 221]], COLORS.green);
+
+  for (const obstacle of obstacles) {
+    drawObstacle(obstacle);
+  }
 
   for (const generator of generators) {
     drawGenerator(generator);
@@ -756,6 +870,12 @@ function distanceToSegment(pointX, pointY, start, end) {
 }
 
 function getConnectionAtPoint(point) {
+  if (obstacles.some(obstacle =>
+    pointInBounds(point.x, point.y, obstacle.collisionBounds)
+  )) {
+    return null;
+  }
+
   for (const connection of connections) {
     for (let index = 1; index < connection.points.length; index += 1) {
       if (distanceToSegment(

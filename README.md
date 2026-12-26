@@ -29,3 +29,7 @@ Generator feeds connect to the city hub, then branch to each consumer. Click a
 generator-to-consumer grid route to block or restore it; blocked routes are
 dashed red and cannot carry power. Delivery totals and per-consumer
 served/unserved demand update from the remaining unblocked paths.
+
+Fixed obstacle sprites use collision bounds that are checked against every
+interactive grid object and power-line segment. A route intersecting an obstacle
+is treated as blocked and cannot deliver electricity.
