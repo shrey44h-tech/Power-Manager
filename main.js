@@ -63,6 +63,12 @@ const consumers = [
     kind: "RESIDENTIAL",
     demandMW: 12
   }),
+  createGameObject("consumer", 500, 230, 140, 56, {
+    id: "east",
+    name: "EAST CLINIC",
+    kind: "PUBLIC SERVICES",
+    demandMW: 10
+  }),
   createGameObject("consumer", 500, 328, 140, 56, {
     id: "south",
     name: "SOUTH QUARTER",
@@ -94,6 +100,14 @@ const connections = [
     from: JUNCTION_ID,
     to: "north",
     points: [[430, 255], [430, 160], [500, 160]],
+    color: COLORS.cyan,
+    blocked: false
+  },
+  {
+    id: "east-feed",
+    from: JUNCTION_ID,
+    to: "east",
+    points: [[430, 255], [500, 258]],
     color: COLORS.cyan,
     blocked: false
   },
@@ -359,7 +373,7 @@ function getLevelProgress(distribution) {
 
   if (!generators.some(generator => generator.active)) {
     return {
-      step: "STEP 1 OF 2",
+      step: "STEP 1 OF 3",
       instruction: selectedGeneratorId
         ? "ACTIVATE TO SERVE NORTH (12 MW)"
         : "SELECT RIVER HYDRO TO BEGIN",
@@ -367,27 +381,33 @@ function getLevelProgress(distribution) {
     };
   }
 
-  if (generationMW !== demandMW) {
+  const hasBlockedConsumer = consumers.some(consumer =>
+    distribution.deliveryByConsumer[consumer.id].blocked
+  );
+  if (hasBlockedConsumer) {
     return {
-      step: "STEP 1 OF 2",
-      instruction: generationMW < demandMW
-        ? `RAISE OUTPUT TO ${demandMW} MW`
-        : `REDUCE OUTPUT TO ${demandMW} MW`,
-      color: COLORS.cyan
+      step: "STEP 2 OF 3",
+      instruction: "RESTORE BLOCKED ROUTES",
+      color: COLORS.amber
     };
   }
 
-  if (distribution.totalDeliveredMW < demandMW) {
+  if (generationMW !== demandMW || distribution.totalDeliveredMW < demandMW) {
+    const instruction = generationMW < demandMW
+      ? `RAISE OUTPUT TO ${demandMW} MW`
+      : generationMW > demandMW
+        ? `REDUCE OUTPUT TO ${demandMW} MW`
+        : "CHECK CONSUMER CONNECTIONS";
     return {
-      step: "STEP 2 OF 2",
-      instruction: "RESTORE SOUTH ROUTE",
-      color: COLORS.amber
+      step: "STEP 3 OF 3",
+      instruction,
+      color: COLORS.cyan
     };
   }
 
   return {
     step: "LEVEL COMPLETE",
-    instruction: "BOTH CONSUMER ZONES POWERED",
+    instruction: "SUPPLY MATCHED; ALL ZONES POWERED",
     color: COLORS.green
   };
 }
@@ -423,7 +443,7 @@ function drawBackground() {
   }
 }
 
-function drawHeader() {
+function drawHeader(progress) {
   context.save();
   context.translate(35, 25);
   context.fillStyle = COLORS.cyan;
@@ -440,7 +460,9 @@ function drawHeader() {
 
   drawText("GRID / 01", 64, 28, 10, COLORS.cyan, "700");
   drawText("POWER CONTROL", 64, 49, 19, COLORS.text, "700");
-  drawText("LEVEL 01: ACTIVATE THEN DISTRIBUTE", 286, 39, 10, COLORS.muted, "500");
+  const progressColor = progress.step === "LEVEL COMPLETE" ? COLORS.green : COLORS.muted;
+  drawText(`LEVEL 01 | ${progress.step}: ${progress.instruction}`,
+    286, 39, 10, progressColor, "500");
 
   const gridOnline = getTotalGenerationMW() > 0;
   const gridColor = gridOnline ? COLORS.green : COLORS.muted;
@@ -681,7 +703,7 @@ function drawConsumer(consumer, delivery) {
 function drawGridMap(distribution) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 10, COLORS.text, "700");
-  drawText("SELECT GENERATOR | STEP 1: ACTIVATE | STEP 2: RESTORE RED LINE",
+  drawText("ACTIVATE | RESTORE ROUTE | BALANCE OUTPUT",
     632, 103, 8, COLORS.muted, "600", "right");
   drawGridBackground();
 
@@ -706,9 +728,8 @@ function drawGridMap(distribution) {
   }
 }
 
-function drawDistributionPanel(distribution) {
+function drawDistributionPanel(distribution, progress) {
   drawPanel(664, 82, 272, 374);
-  const progress = getLevelProgress(distribution);
   const selectedGenerator = getSelectedGenerator();
 
   if (selectedGenerator) {
@@ -748,9 +769,6 @@ function drawDistributionPanel(distribution) {
   drawText(`${distribution.totalDeliveredMW} MW`, 916, 393, 12, COLORS.text, "700", "right");
   drawText("TOTAL DEMAND", 684, 421, 8, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 916, 421, 10, COLORS.text, "700", "right");
-  drawPanel(680, 300, 240, 66, "#10222e");
-  drawText(progress.step, 694, 318, 8, progress.color, "700");
-  drawText(progress.instruction, 694, 342, 9, COLORS.text, "600");
 }
 
 function drawGeneratorControls(generator, distribution, progress) {
@@ -972,10 +990,11 @@ function update() {}
 
 function render() {
   const distribution = calculateDistribution();
+  const progress = getLevelProgress(distribution);
   drawBackground();
-  drawHeader();
+  drawHeader(progress);
   drawGridMap(distribution);
-  drawDistributionPanel(distribution);
+  drawDistributionPanel(distribution, progress);
   drawStatusBar(distribution);
 }
 
