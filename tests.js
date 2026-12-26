@@ -206,6 +206,77 @@
       }
     });
 
+    test("HUD status and peak demand reflect live grid state", () => {
+      configureLevel(1, false);
+      let distribution = calculateDistribution();
+      assert(getGridStatus(distribution).label === "BALANCED", "Balanced HUD status is incorrect.");
+
+      generators[0].outputMW -= 1;
+      distribution = calculateDistribution();
+      assert(getGridStatus(distribution).label === "UNDERPOWERED", "Shortage HUD status is incorrect.");
+
+      generators[0].outputMW = generators[0].targetOutputMW;
+      generators[1].outputMW += 1;
+      distribution = calculateDistribution();
+      assert(getGridStatus(distribution).label === "OVERLOADED", "Overload HUD status is incorrect.");
+
+      generators[0].outputMW = generators[0].targetOutputMW - 1;
+      generators[1].outputMW = generators[1].targetOutputMW + 1;
+      distribution = calculateDistribution();
+      assert(
+        getGridStatus(distribution).label === "SETPOINT MISMATCH",
+        "Setpoint mismatch HUD status is incorrect."
+      );
+
+      setPeakHourActive(true);
+      generators.forEach(generator => {
+        generator.outputMW = generator.targetOutputMW;
+      });
+      distribution = calculateDistribution();
+      assert(getTotalDemandMW() === 55, "Level 01 peak demand did not update.");
+      assert(getGridStatus(distribution).label === "BALANCED", "Peak HUD status is incorrect.");
+      assert(
+        getLevelProgress(distribution).instruction === "HOLD BALANCE 20s",
+        "Peak-hold HUD instruction did not update."
+      );
+      assert(
+        getPriorityTargetStatus(priorityTargets[0], distribution).minimumMW === 11,
+        "Peak target range did not update."
+      );
+    });
+
+    test("Scoring awards target streak and precision bonuses once", () => {
+      configureLevel(1, false);
+      currentScore = 0;
+      dualTargetStreakSeconds = 0;
+      longestDualTargetStreakSeconds = 0;
+      rewardedTargetStreakSeconds = 0;
+      precisionBonusAwarded = false;
+      precisionBonusCount = 0;
+      let awardedPoints = 0;
+      const previousAwardPoints = awardPoints;
+      awardPoints = points => {
+        awardedPoints += points;
+        currentScore += points;
+      };
+      try {
+        const distribution = calculateDistribution();
+        updatePerformance(1.2, distribution);
+        updatePerformance(0.8, distribution);
+        assert(awardedPoints === 45, `Expected 45 points, received ${awardedPoints}.`);
+        assert(dualTargetStreakSeconds === 2, "Target streak did not accumulate.");
+        assert(longestDualTargetStreakSeconds === 2, "Longest streak did not update.");
+        assert(precisionBonusCount === 1, "Precision bonus should be awarded once.");
+
+        connectionsById.get("east-feed").blocked = true;
+        updatePerformance(0.5, calculateDistribution());
+        assert(dualTargetStreakSeconds === 0, "Losing a target did not reset the streak.");
+        assert(rewardedTargetStreakSeconds === 0, "Losing a target did not reset streak rewards.");
+      } finally {
+        awardPoints = previousAwardPoints;
+      }
+    });
+
     test("One distribution calculation is reused for the game frame", () => {
       configureLevel(1, false);
       gameState = GAME_STATES.PLAYING;
@@ -234,6 +305,36 @@
         collisionCheckCount <= hazards.length,
         `Expected at most ${hazards.length} runtime geometry checks, got ${collisionCheckCount}.`
       );
+    });
+
+    test("Hazards disrupt only their routes and blocked routes stay blocked", () => {
+      configureLevel(1, false);
+      const mainTrunk = connectionsById.get("hub-trunk");
+      const southFeed = connectionsById.get("south-feed");
+      const storm = hazards.find(hazard => hazard.id === "storm-sweep");
+      const orbit = hazards.find(hazard => hazard.id === "magnetic-orbit");
+      storm.active = true;
+      storm.x = 390;
+      storm.y = 246;
+      storm.collisionBounds.x = storm.x + 4;
+      storm.collisionBounds.y = storm.y + 4;
+      let states = getConnectionCollisionStates();
+      assert(states.get(mainTrunk.id).interfered, "Storm did not disrupt the main trunk.");
+
+      mainTrunk.blocked = true;
+      states = getConnectionCollisionStates();
+      assert(states.get(mainTrunk.id).blocked, "Manual blocking was not detected.");
+      assert(!states.get(mainTrunk.id).interfered, "A blocked route was also marked interfered.");
+
+      mainTrunk.blocked = false;
+      storm.active = false;
+      orbit.active = true;
+      orbit.x = 420;
+      orbit.y = 300;
+      orbit.collisionBounds.x = orbit.x + 4;
+      orbit.collisionBounds.y = orbit.y + 4;
+      states = getConnectionCollisionStates();
+      assert(states.get(southFeed.id).interfered, "Orbit hazard did not disrupt the south feed.");
     });
 
     test("Concurrent hazards remain recoverable and predictable", () => {
@@ -286,21 +387,62 @@
     });
 
     test("A balanced 20-second peak hold completes the level", () => {
-      configureLevel(1, true);
-      for (const hazard of hazards) {
-        hazard.active = false;
+      for (let level = 1; level <= LEVEL_CONFIGURATIONS.length; level += 1) {
+        configureLevel(level, false);
+        hazards.forEach(hazard => {
+          hazard.active = false;
+        });
+        gameState = GAME_STATES.PLAYING;
+        imbalanceTimerStarted = true;
+        imbalanceSeconds = 0;
+        peakCountdownSeconds = PEAK_START_DELAY_SECONDS;
+        peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
+        const previousCompletionCount = balanceCompletions;
+        update(PEAK_START_DELAY_SECONDS);
+        assert(peakHourActive, `Level ${level} peak hour did not start.`);
+        for (const generator of generators) {
+          generator.outputMW = generator.targetOutputMW;
+        }
+        assert(
+          isGridBalanced(calculateDistribution()),
+          `Level ${level} could not rebalance at peak setpoints.`
+        );
+        update(PEAK_BALANCE_DURATION_SECONDS);
+        assert(gameState === GAME_STATES.COMPLETED, `Level ${level} did not complete.`);
+        assert(peakBalanceSecondsRemaining === 0, `Level ${level} peak hold did not reach zero.`);
+        assert(
+          balanceCompletions === previousCompletionCount + 1,
+          `Level ${level} completion was not counted.`
+        );
       }
-      gameState = GAME_STATES.PLAYING;
+    });
+
+    test("Pause freezes play; imbalance fails and retry resets the level", () => {
+      configureLevel(1, false);
+      gameState = GAME_STATES.START;
+      startLevel();
+      assert(gameState === GAME_STATES.PLAYING, "Start did not enter the playing state.");
+      transitionGameState(GAME_STATES.PAUSED);
+      const pausedAnimationTime = animationTime;
+      const pausedPeakCountdown = peakCountdownSeconds;
+      update(1);
+      assert(animationTime === pausedAnimationTime, "Pause did not freeze animations.");
+      assert(peakCountdownSeconds === pausedPeakCountdown, "Pause did not freeze the peak timer.");
+      transitionGameState(GAME_STATES.PLAYING);
+
+      generators.forEach(generator => {
+        generator.active = true;
+      });
+      generators[0].outputMW = generators[0].targetOutputMW - 1;
       imbalanceTimerStarted = true;
-      peakBalanceSecondsRemaining = PEAK_BALANCE_DURATION_SECONDS;
-      const previousCompletionCount = balanceCompletions;
-      update(PEAK_BALANCE_DURATION_SECONDS);
-      assert(gameState === GAME_STATES.COMPLETED, "Peak hold did not complete the level.");
-      assert(peakBalanceSecondsRemaining === 0, "Peak hold timer did not reach zero.");
-      assert(
-        balanceCompletions === previousCompletionCount + 1,
-        "Level completion was not counted."
-      );
+      imbalanceSeconds = IMBALANCE_FAILURE_SECONDS - 0.01;
+      update(0.02);
+      assert(gameState === GAME_STATES.FAILED, "Continuous imbalance did not fail the level.");
+      restartLevel();
+      assert(gameState === GAME_STATES.PLAYING, "Retry did not resume gameplay.");
+      assert(currentLevel === 1, "Retry changed the current level.");
+      assert(generators.every(generator => !generator.active), "Retry did not deactivate generators.");
+      assert(connectionsById.get("east-feed").blocked, "Retry did not restore the initial blocked route.");
     });
 
     test("Level transition carries run score; retry resets it", () => {
