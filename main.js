@@ -4,6 +4,9 @@ const GAME_WIDTH = 960;
 const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
 const IMBALANCE_FAILURE_SECONDS = 60;
+const HAZARD_WARNING_SECONDS = 2;
+const HAZARD_WARNING_STEP_SECONDS = 0.1;
+const HAZARD_TRANSFER_EFFICIENCY = 0.92;
 const GENERATOR_PULSE_SECONDS = 0.65;
 const OUTPUT_STEP_MW = 1;
 const COLORS = {
@@ -171,6 +174,7 @@ const connections = [
   },
   {
     id: "hub-trunk",
+    warningLabel: "MAIN TRUNK",
     from: distributionHub.id,
     to: JUNCTION_ID,
     points: [[382, 255], [430, 255]],
@@ -196,6 +200,7 @@ const connections = [
   },
   {
     id: "south-feed",
+    warningLabel: "SOUTH FEED",
     from: JUNCTION_ID,
     to: "south",
     points: [[430, 255], [430, 316], [500, 316]],
@@ -218,6 +223,7 @@ const hazards = [
     start: { x: 396, y: 220 },
     end: { x: 396, y: 280 },
     speed: 30,
+    warningConnectionIds: ["hub-trunk"],
     color: COLORS.red
   }),
   createHazard("magnetic-orbit", 18, 18, {
@@ -227,6 +233,7 @@ const hazards = [
     radiusY: 26,
     angularSpeed: 1.1,
     phase: 0,
+    warningConnectionIds: ["south-feed"],
     color: COLORS.amber
   })
 ];
@@ -357,6 +364,13 @@ function getTotalGenerationMW() {
 
 function getTotalDemandMW() {
   return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
+}
+
+function formatMW(value) {
+  const roundedValue = Math.round(value * 10) / 10;
+  return Number.isInteger(roundedValue)
+    ? `${roundedValue}`
+    : roundedValue.toFixed(1);
 }
 
 function getGeneratorSetpointCount() {
@@ -501,9 +515,107 @@ function connectionIntersectsObstacle(connection, obstacle) {
 
 function isConnectionBlocked(connection) {
   return connection.blocked
-    || obstacles.some(obstacle => connectionIntersectsObstacle(connection, obstacle))
-    || hazards.some(hazard => hazard.active
-      && connectionIntersectsBounds(connection, hazard.collisionBounds));
+    || obstacles.some(obstacle => connectionIntersectsObstacle(connection, obstacle));
+}
+
+function isConnectionAffectedByHazard(connection) {
+  return hazards.some(hazard => hazard.active
+    && connectionIntersectsBounds(connection, hazard.collisionBounds));
+}
+
+function getHazardPositionAfter(hazard, elapsedSeconds) {
+  if (hazard.movementPattern === "sweep") {
+    let pathDistance = hazard.pathDistance;
+    let direction = hazard.direction;
+    let remainingDistance = hazard.speed * elapsedSeconds;
+    while (remainingDistance > 0) {
+      const distanceToEnd = direction > 0
+        ? hazard.pathLength - pathDistance
+        : pathDistance;
+      const distance = Math.min(remainingDistance, distanceToEnd);
+      pathDistance += direction * distance;
+      remainingDistance -= distance;
+      if (distance === distanceToEnd) {
+        direction *= -1;
+      }
+    }
+
+    const progress = pathDistance / hazard.pathLength;
+    return {
+      x: hazard.start.x + (hazard.end.x - hazard.start.x) * progress,
+      y: hazard.start.y + (hazard.end.y - hazard.start.y) * progress
+    };
+  }
+  if (hazard.movementPattern === "orbit") {
+    const phase = (hazard.phase + hazard.angularSpeed * elapsedSeconds)
+      % (Math.PI * 2);
+    return {
+      x: hazard.center.x + Math.cos(phase) * hazard.radiusX,
+      y: hazard.center.y + Math.sin(phase) * hazard.radiusY
+    };
+  }
+
+  throw new Error(`Hazard "${hazard.id}" has an unsupported movement pattern.`);
+}
+
+function getHazardCollisionBounds(hazard, position) {
+  return {
+    x: position.x + 4,
+    y: position.y + 4,
+    width: hazard.width - 8,
+    height: hazard.height - 8
+  };
+}
+
+function getHazardImpactTime(hazard, connection) {
+  const stepCount = Math.ceil(HAZARD_WARNING_SECONDS / HAZARD_WARNING_STEP_SECONDS);
+  for (let step = 1; step <= stepCount; step += 1) {
+    const elapsedSeconds = Math.min(
+      step * HAZARD_WARNING_STEP_SECONDS,
+      HAZARD_WARNING_SECONDS
+    );
+    const position = getHazardPositionAfter(hazard, elapsedSeconds);
+    if (connectionIntersectsBounds(
+      connection,
+      getHazardCollisionBounds(hazard, position)
+    )) {
+      return elapsedSeconds;
+    }
+  }
+  return null;
+}
+
+function getHazardWarnings() {
+  const warnings = new Map();
+  for (const hazard of hazards) {
+    if (!hazard.active) {
+      continue;
+    }
+
+    for (const connectionId of hazard.warningConnectionIds) {
+      const connection = connections.find(candidate => candidate.id === connectionId);
+      if (!connection) {
+        throw new Error(`Hazard "${hazard.id}" references an unknown connection.`);
+      }
+      if (isConnectionBlocked(connection) || isConnectionAffectedByHazard(connection)) {
+        continue;
+      }
+
+      const secondsUntilImpact = getHazardImpactTime(hazard, connection);
+      if (secondsUntilImpact === null) {
+        continue;
+      }
+
+      const currentWarning = warnings.get(connection.id);
+      if (!currentWarning || secondsUntilImpact < currentWarning.secondsUntilImpact) {
+        warnings.set(connection.id, {
+          connection,
+          secondsUntilImpact
+        });
+      }
+    }
+  }
+  return warnings;
 }
 
 function updateHazards(deltaSeconds) {
@@ -597,9 +709,21 @@ function calculateDistribution() {
           continue;
         }
 
-        const deliveredMW = Math.min(route.source.remainingMW, unservedMW);
-        route.source.remainingMW -= deliveredMW;
-        unservedMW -= deliveredMW;
+        const transferEfficiency = route.path.reduce((efficiency, connection) =>
+          efficiency * (isConnectionAffectedByHazard(connection)
+            ? HAZARD_TRANSFER_EFFICIENCY
+            : 1), 1);
+        const generatedMW = Math.min(
+          route.source.remainingMW,
+          unservedMW / transferEfficiency
+        );
+        const deliveredMW = Math.min(
+          unservedMW,
+          Math.floor(generatedMW * transferEfficiency * 10 + 1e-9) / 10
+        );
+        const consumedMW = Math.min(route.source.remainingMW, deliveredMW / transferEfficiency);
+        route.source.remainingMW = Math.max(0, route.source.remainingMW - consumedMW);
+        unservedMW = Math.max(0, Math.round((unservedMW - deliveredMW) * 10) / 10);
         for (const connection of route.path) {
           flowByConnection[connection.id] += deliveredMW;
         }
@@ -615,7 +739,11 @@ function calculateDistribution() {
     totalDeliveredMW += deliveredMW;
   }
 
-  return { deliveryByConsumer, flowByConnection, totalDeliveredMW };
+  return {
+    deliveryByConsumer,
+    flowByConnection,
+    totalDeliveredMW: Math.round(totalDeliveredMW * 10) / 10
+  };
 }
 
 function getGridStatus(distribution) {
@@ -730,7 +858,7 @@ function drawBackground() {
   }
 }
 
-function drawHeader(progress) {
+function drawHeader(progress, hazardWarnings, interferedConnections) {
   context.save();
   context.translate(35, 25);
   context.fillStyle = COLORS.cyan;
@@ -750,6 +878,35 @@ function drawHeader(progress) {
   const progressColor = progress.step === "LEVEL COMPLETE" ? COLORS.green : COLORS.muted;
   drawText(`LEVEL 01 | ${progress.step}: ${progress.instruction}`,
     286, 39, 11, progressColor, "500");
+
+  const nextHazardWarning = Array.from(hazardWarnings.values())
+    .sort((first, second) =>
+      first.secondsUntilImpact - second.secondsUntilImpact
+    )[0];
+  if (interferedConnections.length > 0) {
+    const affectedRoutes = interferedConnections
+      .map(connection => connection.warningLabel)
+      .join(" + ");
+    drawPanel(282, 51, 500, 24, "#38212a");
+    drawText(
+      `INTERFERENCE: ${affectedRoutes} · BOOST OUTPUT TO COVER 8% LOSS`,
+      292,
+      63,
+      8,
+      COLORS.red,
+      "700"
+    );
+  } else if (nextHazardWarning) {
+    drawPanel(282, 51, 500, 24, "#332c1c");
+    drawText(
+      `WARNING: ${nextHazardWarning.connection.warningLabel} INTERFERENCE IN ${nextHazardWarning.secondsUntilImpact.toFixed(1)}s · PREPARE OUTPUT`,
+      292,
+      63,
+      8,
+      COLORS.amber,
+      "700"
+    );
+  }
 
   const gridOnline = getTotalGenerationMW() > 0;
   const gridColor = gridOnline ? COLORS.green : COLORS.muted;
@@ -784,7 +941,8 @@ function drawGridBackground() {
   context.restore();
 }
 
-function drawPowerLine(points, color, blocked = false, flowMW = 0) {
+function drawPowerLine(points, color, blocked = false, flowMW = 0,
+  interfered = false, warning = false) {
   context.beginPath();
   context.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i += 1) {
@@ -796,8 +954,10 @@ function drawPowerLine(points, color, blocked = false, flowMW = 0) {
   context.lineCap = "round";
   context.stroke();
 
-  context.setLineDash(blocked ? [6, 5] : []);
-  context.strokeStyle = blocked ? COLORS.red : color;
+  const disrupted = blocked || interfered;
+  const lineColor = disrupted ? COLORS.red : warning ? COLORS.amber : color;
+  context.setLineDash(disrupted || warning ? [6, 5] : []);
+  context.strokeStyle = lineColor;
   context.lineWidth = 2;
   context.stroke();
   context.setLineDash([]);
@@ -816,7 +976,7 @@ function drawPowerLine(points, color, blocked = false, flowMW = 0) {
   for (const [x, y] of points.slice(1, -1)) {
     context.beginPath();
     context.arc(x, y, 3, 0, Math.PI * 2);
-    context.fillStyle = blocked ? COLORS.red : color;
+    context.fillStyle = lineColor;
     context.fill();
   }
 }
@@ -1067,7 +1227,7 @@ function drawConsumer(consumer, delivery) {
       COLORS.amber, "700", "center");
   }
   drawText(consumer.kind, x + 34, y + 39, 8, COLORS.muted, "500");
-  drawText(`${delivery.deliveredMW}/${consumer.demandMW} MW`,
+  drawText(`${formatMW(delivery.deliveredMW)}/${consumer.demandMW} MW`,
     x + width - 12, y + 39, 8, deliveryStatus.color, "700", "right");
 }
 
@@ -1083,12 +1243,12 @@ function drawPriorityTargetIndicators(distribution) {
     drawPanel(x, 91, 100, 24, background);
     drawText(`${target.priorityTarget}: ${status.label}`, x + 6, 103,
       7, status.color, "700");
-    drawText(`${status.deliveredMW}/${status.minimumMW}-${status.maximumMW} MW`,
+    drawText(`${formatMW(status.deliveredMW)}/${status.minimumMW}-${status.maximumMW} MW`,
       x + 94, 103, 7, status.color, "600", "right");
   });
 }
 
-function drawGridMap(distribution) {
+function drawGridMap(distribution, hazardWarnings) {
   drawPanel(24, 82, 626, 374);
   drawText("LIVE GRID MAP", 42, 103, 11, COLORS.text, "700");
   drawPriorityTargetIndicators(distribution);
@@ -1097,11 +1257,14 @@ function drawGridMap(distribution) {
   for (const connection of connections) {
     const hasFlow = distribution.flowByConnection[connection.id] > 0;
     const lineColor = hasFlow ? connection.color : COLORS.muted;
+    const interfered = isConnectionAffectedByHazard(connection);
     drawPowerLine(
       connection.points,
       lineColor,
       isConnectionBlocked(connection),
-      distribution.flowByConnection[connection.id]
+      distribution.flowByConnection[connection.id],
+      interfered,
+      hazardWarnings.has(connection.id)
     );
   }
   drawPowerLine([[346, 190], [346, 221]], COLORS.green);
@@ -1147,7 +1310,7 @@ function drawDistributionPanel(distribution, progress) {
       ? `TARGET ${consumer.priorityTarget} · ${consumer.kind}`
       : consumer.kind;
     drawText(consumerLabel, 694, y + 33, 8, COLORS.muted, "500");
-    drawText(`${delivery.deliveredMW}/${consumer.demandMW} MW`,
+    drawText(`${formatMW(delivery.deliveredMW)}/${consumer.demandMW} MW`,
       906, y + 33, 9, deliveryStatus.color, "600", "right");
 
     context.beginPath();
@@ -1165,7 +1328,8 @@ function drawDistributionPanel(distribution, progress) {
   });
 
   drawText("TOTAL DELIVERED", 684, 391, 9, COLORS.muted, "600");
-  drawText(`${distribution.totalDeliveredMW} MW`, 916, 391, 12, COLORS.text, "700", "right");
+  drawText(`${formatMW(distribution.totalDeliveredMW)} MW`,
+    916, 391, 12, COLORS.text, "700", "right");
   drawText("TOTAL DEMAND", 684, 419, 9, COLORS.muted, "600");
   drawText(`${getTotalDemandMW()} MW`, 916, 419, 12, COLORS.text, "700", "right");
 }
@@ -1257,7 +1421,7 @@ function drawGeneratorControls(generator, distribution, progress) {
   context.lineTo(916, 382);
   context.stroke();
   drawText("GRID DELIVERY", 684, 400, 9, COLORS.muted, "600");
-  drawText(`${distribution.totalDeliveredMW}/${getTotalDemandMW()} MW`,
+  drawText(`${formatMW(distribution.totalDeliveredMW)}/${getTotalDemandMW()} MW`,
     916, 400, 10, COLORS.text, "700", "right");
   drawText(`${progress.step}: ${progress.instruction}`, 684, 421, 9, progress.color, "600");
 }
@@ -1270,7 +1434,7 @@ function drawStatusBar(distribution) {
     ? `EXCESS ${gridStatus.balanceMW} MW`
     : gridStatus.label === "UNDERPOWERED"
       ? unservedMW > generationShortfallMW
-        ? `UNSERVED ${unservedMW} MW`
+        ? `UNSERVED ${formatMW(unservedMW)} MW`
         : `SHORT ${generationShortfallMW} MW`
       : gridStatus.label === "SETPOINT MISMATCH"
         ? `SETPOINTS ${getGeneratorSetpointCount()}/${generators.length}`
@@ -1562,9 +1726,11 @@ function drawLevelOutcome() {
 function render() {
   const distribution = calculateDistribution();
   const progress = getLevelProgress(distribution);
+  const hazardWarnings = getHazardWarnings();
+  const interferedConnections = connections.filter(isConnectionAffectedByHazard);
   drawBackground();
-  drawHeader(progress);
-  drawGridMap(distribution);
+  drawHeader(progress, hazardWarnings, interferedConnections);
+  drawGridMap(distribution, hazardWarnings);
   drawDistributionPanel(distribution, progress);
   drawStatusBar(distribution);
   if (levelOutcome) {

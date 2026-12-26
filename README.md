@@ -42,12 +42,13 @@ unblocked paths.
 Fixed obstacle sprites use collision bounds that are checked against every
 interactive grid object and power-line segment. A route intersecting an obstacle
 is treated as blocked and cannot deliver electricity.
-Two electrical interference hazards are active: a vertical sweep across the
-main trunk and an orbiting pulse across the south feeder. Their collision bounds
-move with them and temporarily block any power connection they intersect;
-affected lines turn red and dashed until the hazard passes.
-When interference temporarily interrupts distribution, wait for the affected
-hazard to move clear before balancing the grid.
+Two predictable electrical interference hazards are active: a vertical sweep
+across the main trunk at 30 px/s and an orbiting pulse across the south feeder
+at 1.1 rad/s. Amber dashed routes and a header countdown warn two seconds before
+impact. During interference, affected routes turn red and dashed and lose 8%
+transfer efficiency rather than closing completely. The generator controls
+remain available: temporarily raise output to cover the transfer loss, then
+restore River Hydro to 32 MW and Wind Farm to 22 MW once the hazard clears.
 
 ## Level 01
 
