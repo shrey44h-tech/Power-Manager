@@ -4,6 +4,7 @@ const GAME_WIDTH = 960;
 const GAME_HEIGHT = 540;
 const MAX_DELTA_SECONDS = 0.05;
 const SHORTAGE_FAILURE_SECONDS = 60;
+const GENERATOR_PULSE_SECONDS = 0.65;
 const COLORS = {
   background: "#07131d",
   panel: "#0d1d29",
@@ -43,7 +44,9 @@ const generators = [
     active: false,
     outputMW: 30,
     maxOutputMW: 40,
-    color: COLORS.cyan
+    color: COLORS.cyan,
+    activationAnimationSeconds: 0,
+    activationAnimationColor: COLORS.green
   })
 ];
 
@@ -171,6 +174,9 @@ let draggingOutputSlider = false;
 let levelStarted = false;
 let shortageSeconds = 0;
 let levelOutcome = null;
+let animationTime = 0;
+let audioContext = null;
+let outputAtDragStart = null;
 
 const canvas = document.querySelector("#game-canvas");
 const context = canvas.getContext("2d");
@@ -230,6 +236,44 @@ function getTotalGenerationMW() {
 
 function getTotalDemandMW() {
   return consumers.reduce((total, consumer) => total + consumer.demandMW, 0);
+}
+
+function playFeedbackTone(frequency, duration) {
+  const now = audioContext.currentTime;
+  const oscillator = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  oscillator.type = "sine";
+  oscillator.frequency.setValueAtTime(frequency, now);
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.045, now + 0.015);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  oscillator.connect(gain);
+  gain.connect(audioContext.destination);
+  oscillator.start(now);
+  oscillator.stop(now + duration);
+}
+
+function playFeedbackSound(frequency, duration = 0.14) {
+  const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextConstructor) {
+    return;
+  }
+
+  try {
+    if (!audioContext) {
+      audioContext = new AudioContextConstructor();
+    }
+    if (audioContext.state === "suspended") {
+      audioContext.resume()
+        .then(() => playFeedbackTone(frequency, duration))
+        .catch(error => console.error("Unable to resume game audio.", error));
+      return;
+    }
+
+    playFeedbackTone(frequency, duration);
+  } catch (error) {
+    console.error("Unable to play game audio feedback.", error);
+  }
 }
 
 function segmentIntersectsBounds(start, end, bounds) {
@@ -467,7 +511,7 @@ function drawHeader(progress) {
   drawText("POWER CONTROL", 64, 49, 19, COLORS.text, "700");
   const progressColor = progress.step === "LEVEL COMPLETE" ? COLORS.green : COLORS.muted;
   drawText(`LEVEL 01 | ${progress.step}: ${progress.instruction}`,
-    286, 39, 10, progressColor, "500");
+    286, 39, 11, progressColor, "500");
 
   const gridOnline = getTotalGenerationMW() > 0;
   const gridColor = gridOnline ? COLORS.green : COLORS.muted;
@@ -502,7 +546,7 @@ function drawGridBackground() {
   context.restore();
 }
 
-function drawPowerLine(points, color, blocked = false) {
+function drawPowerLine(points, color, blocked = false, flowMW = 0) {
   context.beginPath();
   context.moveTo(points[0][0], points[0][1]);
   for (let i = 1; i < points.length; i += 1) {
@@ -520,6 +564,17 @@ function drawPowerLine(points, color, blocked = false) {
   context.stroke();
   context.setLineDash([]);
 
+  if (!blocked && flowMW > 0) {
+    context.save();
+    context.setLineDash([2, 9]);
+    context.lineDashOffset = -animationTime * 34;
+    context.strokeStyle = "#e7fbff";
+    context.globalAlpha = 0.45 + Math.min(flowMW / 40, 1) * 0.4;
+    context.lineWidth = 2;
+    context.stroke();
+    context.restore();
+  }
+
   for (const [x, y] of points.slice(1, -1)) {
     context.beginPath();
     context.arc(x, y, 3, 0, Math.PI * 2);
@@ -535,6 +590,35 @@ function drawGenerator(generator) {
   const isGenerating = getGeneratorOutput(generator) > 0;
   const status = getGeneratorStatus(generator);
   drawPanel(x, y, width, height, isSelected ? "#15313e" : COLORS.panelRaised);
+
+  if (isGenerating) {
+    const glow = 0.1 + (Math.sin(animationTime * 5) + 1) * 0.035;
+    context.save();
+    context.globalAlpha = glow;
+    context.beginPath();
+    context.arc(x + 22, centerY, 16, 0, Math.PI * 2);
+    context.fillStyle = generator.color;
+    context.fill();
+    context.restore();
+  }
+
+  if (generator.activationAnimationSeconds > 0) {
+    const progress = 1 - generator.activationAnimationSeconds / GENERATOR_PULSE_SECONDS;
+    context.save();
+    context.globalAlpha = 0.65 * (1 - progress);
+    context.beginPath();
+    context.roundRect(
+      x - 3 - progress * 4,
+      y - 3 - progress * 4,
+      width + 6 + progress * 8,
+      height + 6 + progress * 8,
+      12
+    );
+    context.strokeStyle = generator.activationAnimationColor;
+    context.lineWidth = 2;
+    context.stroke();
+    context.restore();
+  }
 
   if (isSelected) {
     context.beginPath();
@@ -698,8 +782,12 @@ function drawConsumer(consumer, delivery) {
   const deliveryStatus = getConsumerDeliveryStatus(delivery);
   drawPanel(x, y, width, height, "#10222e");
 
+  context.globalAlpha = 0.8;
+  context.fillStyle = deliveryStatus.color;
+  context.fillRect(x + 1, y + 10, 2, height - 20);
+  context.globalAlpha = 1;
   drawBuildingSprite(consumer);
-  drawText(consumer.name, x + 34, y + 17, 9, COLORS.text, "700");
+  drawText(consumer.name, x + 34, y + 17, 10, COLORS.text, "700");
   drawText(consumer.kind, x + 34, y + 39, 8, COLORS.muted, "500");
   drawText(`${delivery.deliveredMW}/${consumer.demandMW} MW`,
     x + width - 12, y + 39, 8, deliveryStatus.color, "700", "right");
@@ -707,15 +795,20 @@ function drawConsumer(consumer, delivery) {
 
 function drawGridMap(distribution) {
   drawPanel(24, 82, 626, 374);
-  drawText("LIVE GRID MAP", 42, 103, 10, COLORS.text, "700");
+  drawText("LIVE GRID MAP", 42, 103, 11, COLORS.text, "700");
   drawText("ACTIVATE | RESTORE ROUTE | BALANCE OUTPUT",
-    632, 103, 8, COLORS.muted, "600", "right");
+    632, 103, 9, COLORS.muted, "600", "right");
   drawGridBackground();
 
   for (const connection of connections) {
     const hasFlow = distribution.flowByConnection[connection.id] > 0;
     const lineColor = hasFlow ? connection.color : COLORS.muted;
-    drawPowerLine(connection.points, lineColor, isConnectionBlocked(connection));
+    drawPowerLine(
+      connection.points,
+      lineColor,
+      isConnectionBlocked(connection),
+      distribution.flowByConnection[connection.id]
+    );
   }
   drawPowerLine([[346, 190], [346, 221]], COLORS.green);
 
@@ -750,11 +843,11 @@ function drawDistributionPanel(distribution, progress) {
     const deliveryStatus = getConsumerDeliveryStatus(delivery);
     const y = 124 + index * 84;
     drawPanel(680, y, 240, 74, "#10222e");
-    drawText(consumer.name, 694, y + 19, 10, COLORS.text, "700");
-    drawText(deliveryStatus.label, 906, y + 19, 8, deliveryStatus.color, "700", "right");
-    drawText(consumer.kind, 694, y + 42, 8, COLORS.muted, "500");
+    drawText(consumer.name, 694, y + 19, 11, COLORS.text, "700");
+    drawText(deliveryStatus.label, 906, y + 19, 9, deliveryStatus.color, "700", "right");
+    drawText(consumer.kind, 694, y + 42, 9, COLORS.muted, "500");
     drawText(`${delivery.deliveredMW}/${consumer.demandMW} MW`,
-      906, y + 42, 9, deliveryStatus.color, "600", "right");
+      906, y + 42, 10, deliveryStatus.color, "600", "right");
 
     context.beginPath();
     context.roundRect(694, y + 57, 212, 4, 2);
@@ -770,17 +863,17 @@ function drawDistributionPanel(distribution, progress) {
     context.fill();
   });
 
-  drawText("TOTAL DELIVERED", 684, 393, 8, COLORS.muted, "600");
+  drawText("TOTAL DELIVERED", 684, 393, 9, COLORS.muted, "600");
   drawText(`${distribution.totalDeliveredMW} MW`, 916, 393, 12, COLORS.text, "700", "right");
-  drawText("TOTAL DEMAND", 684, 421, 8, COLORS.muted, "600");
-  drawText(`${getTotalDemandMW()} MW`, 916, 421, 10, COLORS.text, "700", "right");
+  drawText("TOTAL DEMAND", 684, 421, 9, COLORS.muted, "600");
+  drawText(`${getTotalDemandMW()} MW`, 916, 421, 12, COLORS.text, "700", "right");
 }
 
 function drawGeneratorControls(generator, distribution, progress) {
   const status = getGeneratorStatus(generator);
-  drawText("GENERATOR CONTROL", 682, 103, 10, COLORS.text, "700");
-  drawText(generator.name, 684, 140, 11, COLORS.text, "700");
-  drawText(generator.label, 684, 160, 8, COLORS.muted, "600");
+  drawText("GENERATOR CONTROL", 682, 103, 11, COLORS.text, "700");
+  drawText(generator.name, 684, 140, 12, COLORS.text, "700");
+  drawText(generator.label, 684, 160, 9, COLORS.muted, "600");
 
   const statusBackground = status.label === "GENERATING"
     ? "#102b2b"
@@ -792,7 +885,7 @@ function drawGeneratorControls(generator, distribution, progress) {
   context.arc(825, 139, 3, 0, Math.PI * 2);
   context.fillStyle = status.color;
   context.fill();
-  drawText(status.label, 835, 139, 8, status.color, "700");
+  drawText(status.label, 835, 139, 9, status.color, "700");
 
   drawPanel(682, 180, 236, 40, generator.active ? "#382c1b" : "#10332a");
   drawText(
@@ -805,7 +898,7 @@ function drawGeneratorControls(generator, distribution, progress) {
     "center"
   );
 
-  drawText("SET OUTPUT", 694, 244, 8, COLORS.muted, "600");
+  drawText("SET OUTPUT", 694, 244, 9, COLORS.muted, "600");
   drawText(`${generator.outputMW} MW`, 906, 244, 11, COLORS.text, "700", "right");
 
   const sliderX = OUTPUT_SLIDER_BOUNDS.x;
@@ -836,9 +929,9 @@ function drawGeneratorControls(generator, distribution, progress) {
   context.moveTo(684, 307);
   context.lineTo(916, 307);
   context.stroke();
-  drawText("MAX OUTPUT", 684, 330, 8, COLORS.muted, "600");
+  drawText("MAX OUTPUT", 684, 330, 9, COLORS.muted, "600");
   drawText(`${generator.maxOutputMW} MW`, 916, 330, 9, COLORS.text, "600", "right");
-  drawText("CURRENT DELIVERY", 684, 358, 8, COLORS.muted, "600");
+  drawText("CURRENT DELIVERY", 684, 358, 9, COLORS.muted, "600");
   drawText(`${getGeneratorOutput(generator)} MW`, 916, 358, 9,
     generator.active ? generator.color : COLORS.muted, "700", "right");
   context.strokeStyle = COLORS.border;
@@ -846,10 +939,10 @@ function drawGeneratorControls(generator, distribution, progress) {
   context.moveTo(684, 382);
   context.lineTo(916, 382);
   context.stroke();
-  drawText("GRID DELIVERY", 684, 400, 8, COLORS.muted, "600");
+  drawText("GRID DELIVERY", 684, 400, 9, COLORS.muted, "600");
   drawText(`${distribution.totalDeliveredMW}/${getTotalDemandMW()} MW`,
     916, 400, 10, COLORS.text, "700", "right");
-  drawText(`${progress.step}: ${progress.instruction}`, 684, 421, 8, progress.color, "600");
+  drawText(`${progress.step}: ${progress.instruction}`, 684, 421, 9, progress.color, "600");
 }
 
 function drawStatusBar(distribution) {
@@ -864,8 +957,8 @@ function drawStatusBar(distribution) {
     ? `+${gridStatus.balanceMW} MW`
     : `${gridStatus.balanceMW} MW`;
   drawPanel(24, 470, 912, 50, "#0c1a24");
-  drawText("GRID STATUS", 42, 487, 8, COLORS.muted, "600");
-  drawText(gridStatus.label, 42, 505, 11, gridStatus.color, "700");
+  drawText("GRID STATUS", 42, 487, 9, COLORS.muted, "600");
+  drawText(gridStatus.label, 42, 505, 12, gridStatus.color, "700");
 
   context.strokeStyle = COLORS.border;
   context.beginPath();
@@ -877,12 +970,12 @@ function drawStatusBar(distribution) {
   context.lineTo(608, 509);
   context.stroke();
 
-  drawText("TOTAL GENERATED", 194, 487, 8, COLORS.muted, "600");
-  drawText(`${getTotalGenerationMW()} MW`, 194, 505, 11, COLORS.text, "700");
-  drawText("POWER BALANCE", 410, 487, 8, COLORS.muted, "600");
-  drawText(balanceText, 410, 505, 11, gridStatus.color, "700");
-  drawText("TOTAL DEMAND", 628, 487, 8, COLORS.muted, "600");
-  drawText(`${getTotalDemandMW()} MW`, 628, 505, 11, COLORS.text, "700");
+  drawText("TOTAL GENERATED", 194, 487, 9, COLORS.muted, "600");
+  drawText(`${getTotalGenerationMW()} MW`, 194, 505, 12, COLORS.text, "700");
+  drawText("POWER BALANCE", 410, 487, 9, COLORS.muted, "600");
+  drawText(balanceText, 410, 505, 12, gridStatus.color, "700");
+  drawText("TOTAL DEMAND", 628, 487, 9, COLORS.muted, "600");
+  drawText(`${getTotalDemandMW()} MW`, 628, 505, 12, COLORS.text, "700");
   drawText(statusMessage, 916, 497, 9,
     shortageActive ? COLORS.red : COLORS.muted, "600", "right");
 }
@@ -949,6 +1042,7 @@ function resetLevel() {
   for (const generator of generators) {
     generator.active = false;
     generator.outputMW = 30;
+    generator.activationAnimationSeconds = 0;
   }
   for (const connection of connections) {
     connection.blocked = connection.id === "south-feed";
@@ -959,6 +1053,7 @@ function resetLevel() {
   levelStarted = false;
   shortageSeconds = 0;
   levelOutcome = null;
+  outputAtDragStart = null;
 }
 
 function handlePointerDown(event) {
@@ -983,11 +1078,17 @@ function handlePointerDown(event) {
   const selectedGenerator = getSelectedGenerator();
   if (selectedGenerator && pointInBounds(point.x, point.y, CONTROL_BUTTON_BOUNDS)) {
     selectedGenerator.active = !selectedGenerator.active;
+    selectedGenerator.activationAnimationSeconds = GENERATOR_PULSE_SECONDS;
+    selectedGenerator.activationAnimationColor = selectedGenerator.active
+      ? COLORS.green
+      : COLORS.amber;
+    playFeedbackSound(selectedGenerator.active ? 620 : 280);
     if (selectedGenerator.active) {
       levelStarted = true;
     }
   } else if (selectedGenerator && pointInBounds(point.x, point.y, OUTPUT_SLIDER_BOUNDS)) {
     draggingOutputSlider = true;
+    outputAtDragStart = selectedGenerator.outputMW;
     setGeneratorOutputFromPoint(selectedGenerator, point.x);
     canvas.setPointerCapture(event.pointerId);
   } else {
@@ -1000,6 +1101,7 @@ function handlePointerDown(event) {
       const clickedConnection = getConnectionAtPoint(point);
       if (clickedConnection) {
         clickedConnection.blocked = !clickedConnection.blocked;
+        playFeedbackSound(clickedConnection.blocked ? 280 : 480, 0.12);
       }
       selectedGeneratorId = null;
     }
@@ -1023,10 +1125,26 @@ function handlePointerMove(event) {
 }
 
 function stopDraggingOutput() {
+  const selectedGenerator = getSelectedGenerator();
+  if (!levelOutcome
+    && draggingOutputSlider
+    && selectedGenerator
+    && outputAtDragStart !== selectedGenerator.outputMW) {
+    playFeedbackSound(720, 0.1);
+  }
   draggingOutputSlider = false;
+  outputAtDragStart = null;
 }
 
 function update(deltaSeconds) {
+  animationTime += deltaSeconds;
+  for (const generator of generators) {
+    generator.activationAnimationSeconds = Math.max(
+      0,
+      generator.activationAnimationSeconds - deltaSeconds
+    );
+  }
+
   if (levelOutcome) {
     return;
   }
@@ -1041,6 +1159,7 @@ function update(deltaSeconds) {
     shortageSeconds = 0;
     if (getTotalGenerationMW() === demandMW) {
       levelOutcome = "complete";
+      playFeedbackSound(880, 0.32);
     }
     return;
   }
@@ -1048,6 +1167,7 @@ function update(deltaSeconds) {
   shortageSeconds += deltaSeconds;
   if (shortageSeconds >= SHORTAGE_FAILURE_SECONDS) {
     levelOutcome = "failed";
+    playFeedbackSound(190, 0.38);
   }
 }
 

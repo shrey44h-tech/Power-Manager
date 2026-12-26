@@ -14,6 +14,9 @@ rectangular `collisionBounds` hitbox for pointer selection and collision checks.
 
 Click a generator on the map to open its controls. Use the button to activate or
 deactivate it, and drag the output slider to change its generation level.
+Activation pulses the generator, and live routes show moving electricity-flow
+highlights. Short Web Audio tones confirm generator and route controls, output
+changes, and level outcomes; sound begins on the first supported user action.
 The status bar tracks total generated power and net generation-demand balance.
 Generator cards show RUN, IDLE, or OFF at a glance; the selected generator's
 controls panel displays its full operating status.
